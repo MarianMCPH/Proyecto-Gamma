@@ -23,7 +23,7 @@ class Migration(migrations.Migration):
                 ('es_obligatoria', models.BooleanField(default=True)),
                 ('orden', models.PositiveIntegerField(default=1)),
                 ('activa', models.BooleanField(default=True)),
-                ('tipo_servicio', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='actividades_checklist', to='obras.tiposervicio')),
+                ('tipo_servicio', models.CharField(max_length=100)),
             ],
             options={
                 'db_table': 'ActividadChecklist',
