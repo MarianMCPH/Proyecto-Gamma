@@ -1,24 +1,19 @@
-/* =================================================
-   Validación, Confirmación y Modales - Pantalla Nueva Orden
-   ================================================= */
-
 function crearOverlayBase(id) {
-    const previo = document.getElementById(id);
-    if (previo) previo.remove();
+    const existente = document.getElementById(id);
+    if (existente) existente.remove();
 
     const overlay = document.createElement("div");
     overlay.id = id;
     overlay.style.cssText = `
-        position: fixed; top: 0; left: 0; width: 100%; height: 100%;
-        background-color: rgba(0, 0, 0, 0.6); display: flex;
-        align-items: center; justify-content: center; z-index: 9999; padding: 16px;
-        box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif;
+        position: fixed; inset: 0; background-color: rgba(15, 23, 42, 0.55);
+        display: flex; align-items: center; justify-content: center;
+        z-index: 9999; padding: 16px;
     `;
     return overlay;
 }
 
 function mostrarModalConfirmacion(onConfirmar) {
-    const overlay = crearOverlayBase("modal-confirmar-orden");
+    const overlay = crearOverlayBase("pwa-confirm-modal");
 
     const contenido = document.createElement("div");
     contenido.style.cssText = `
@@ -28,30 +23,30 @@ function mostrarModalConfirmacion(onConfirmar) {
     `;
 
     contenido.innerHTML = `
-        <div style="font-size: 40px; margin-bottom: 12px;">❓</div>
-        <h4 style="margin: 0 0 10px 0; font-size: 18px; color: #2e3252; font-weight: 700;">Confirmar registro</h4>
-        <p style="margin: 0 0 24px 0; font-size: 14px; color: #6b7280; line-height: 1.4;">¿Desea guardar los datos?</p>
+        <div style="font-size: 44px; margin-bottom: 12px;">📋</div>
+        <h4 style="margin: 0 0 10px 0; font-size: 18px; color: #2e3252; font-weight: 700;">Confirmar nueva orden</h4>
+        <p style="margin: 0 0 24px 0; font-size: 14px; color: #6b7280; line-height: 1.4;">¿Desea registrar y asignar esta nueva orden de trabajo?</p>
         <div style="display: flex; gap: 10px;">
-            <button type="button" id="btn-confirmar-no" style="flex: 1; min-height: 44px; background-color: #e5e7eb; color: #374151; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px;">No</button>
-            <button type="button" id="btn-confirmar-si" style="flex: 1; min-height: 44px; background-color: #3b429f; color: #ffffff; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px;">Sí</button>
+            <button type="button" id="btn-confirm-cancelar" style="flex: 1; min-height: 44px; background-color: #e5e7eb; color: #374151; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px;">Cancelar</button>
+            <button type="button" id="btn-confirm-aceptar" style="flex: 1; min-height: 44px; background-color: #3b429f; color: #ffffff; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 14px;">Confirmar</button>
         </div>
     `;
 
     overlay.appendChild(contenido);
     document.body.appendChild(overlay);
 
-    document.getElementById("btn-confirmar-no").onclick = function () {
+    document.getElementById("btn-confirm-cancelar").onclick = function () {
         overlay.remove();
     };
 
-    document.getElementById("btn-confirmar-si").onclick = function () {
+    document.getElementById("btn-confirm-aceptar").onclick = function () {
         overlay.remove();
-        onConfirmar();
+        if (typeof onConfirmar === "function") onConfirmar();
     };
 }
 
 function mostrarModalError(mensaje) {
-    const overlay = crearOverlayBase("modal-error-orden");
+    const overlay = crearOverlayBase("pwa-error-modal");
 
     const contenido = document.createElement("div");
     contenido.style.cssText = `
@@ -100,12 +95,29 @@ function mostrarModalExito(urlRedireccion) {
     };
 }
 
+function esTelefonoValidoCL(valor) {
+    const limpio = (valor || "").replace(/[\s()-]/g, "").trim();
+    return /^(?:\+?56)?9\d{8}$/.test(limpio);
+}
+
+function esFechaHoraNoAnteriorAHoy(valorDatetimeLocal) {
+    if (!valorDatetimeLocal) return false;
+    const seleccionada = new Date(valorDatetimeLocal);
+    if (Number.isNaN(seleccionada.getTime())) return false;
+
+    const ahora = new Date();
+    const hoyInicio = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), 0, 0, 0, 0);
+    return seleccionada >= hoyInicio && seleccionada >= new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate(), ahora.getHours(), ahora.getMinutes(), 0, 0);
+}
+
 document.addEventListener("DOMContentLoaded", function () {
     const form = document.getElementById("formNuevaOrdenDetallada");
     if (!form) return;
 
     const selectCliente = document.getElementById("cliente");
     const inputContacto = document.getElementById("contactoPlanta");
+    const inputTelefono = document.getElementById("telefonoContacto");
+    const inputFechaHora = document.getElementById("fechaHoraInicio");
     const inputDireccion = document.getElementById("direccionFaena");
 
     // Autocompleta contacto y dirección desde el cliente seleccionado si están vacíos
@@ -141,7 +153,22 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         });
 
-        if (!formularioValido) return;
+        if (!formularioValido) {
+            mostrarModalError("Complete todos los campos obligatorios antes de guardar.");
+            return;
+        }
+
+        if (inputTelefono && !esTelefonoValidoCL(inputTelefono.value)) {
+            inputTelefono.style.borderColor = "#EF4444";
+            mostrarModalError("Ingrese un teléfono válido con formato +569XXXXXXXX, +56 9 XXXX XXXX o 9XXXXXXXX.");
+            return;
+        }
+
+        if (inputFechaHora && !esFechaHoraNoAnteriorAHoy(inputFechaHora.value)) {
+            inputFechaHora.style.borderColor = "#EF4444";
+            mostrarModalError("No se puede ingresar una fecha u hora anterior a hoy.");
+            return;
+        }
 
         mostrarModalConfirmacion(function () {
             const urlDestino = form.getAttribute("data-url-volver");

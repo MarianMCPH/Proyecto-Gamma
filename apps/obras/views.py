@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import json
+import re
+
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
@@ -29,6 +31,8 @@ Usuario = get_user_model()
 CLAVE_SESION_AUDITORIA = "ordenes_ocultas_auditoria"
 CLAVE_SESION_GESTION_OCULTAS = "ordenes_ocultas_gestion"
 
+TELEFONO_CL_RE = re.compile(r"^(?:\+?56)?9\d{8}$")
+
 RAZONES_CANCELACION_DEFAULT = [
     "Problemas de terreno",
     "Falta de presupuesto",
@@ -45,6 +49,11 @@ ESTADOS_EN_REVISION_CANCELACION = {
 }
 
 MONTO_EXTRA_OBRA = Decimal("500000")
+
+
+def normalizar_telefono_cl(telefono_raw: str) -> str:
+    """Limpia espacios, guiones y paréntesis para validar teléfonos chilenos (+569 / 569 / 9)."""
+    return re.sub(r"[\s()-]", "", (telefono_raw or "").strip())
 
 
 def obtener_tecnicos_activos():
@@ -79,6 +88,7 @@ def _obtener_kit_de_orden(orden):
         .order_by("-id")
         .first()
     )
+
 
 def _obtener_kit_para_servicio(tipo_servicio: str):
     """Obtiene el kit asociado al tipo de servicio (insensible a mayúsculas/espacios)."""
@@ -127,7 +137,7 @@ class ObraCreateView(TemplateView):
     def post(self, request, *args, **kwargs):
         cliente_nombre = request.POST.get("cliente_nombre", "").strip()
         contacto_planta = request.POST.get("contacto_planta", "").strip()
-        telefono_contacto = request.POST.get("telefono_contacto", "").strip()
+        telefono_contacto_raw = request.POST.get("telefono_contacto", "").strip()
         tipo_servicio = request.POST.get("tipo_servicio", "").strip()
         tecnico_id = request.POST.get("tecnico", "").strip()
         fecha_hora_inicio = request.POST.get("fecha_hora_inicio", "").strip()
@@ -139,7 +149,7 @@ class ObraCreateView(TemplateView):
         if not all([
             cliente_nombre,
             contacto_planta,
-            telefono_contacto,
+            telefono_contacto_raw,
             tipo_servicio,
             tecnico_id,
             fecha_hora_inicio,
@@ -151,6 +161,13 @@ class ObraCreateView(TemplateView):
                 status=400,
             )
 
+        telefono_limpio = normalizar_telefono_cl(telefono_contacto_raw)
+        if not TELEFONO_CL_RE.match(telefono_limpio):
+            return JsonResponse(
+                {"ok": False, "error": "Ingrese un teléfono válido con formato +569XXXXXXXX, +56 9 XXXX XXXX o 9XXXXXXXX."},
+                status=400,
+            )
+
         try:
             dt_programada = datetime.strptime(fecha_hora_inicio, "%Y-%m-%dT%H:%M")
         except ValueError:
@@ -159,11 +176,17 @@ class ObraCreateView(TemplateView):
                 status=400,
             )
 
+        ahora_local = timezone.localtime(timezone.now()).replace(tzinfo=None)
+        if dt_programada.date() < ahora_local.date() or dt_programada < ahora_local:
+            return JsonResponse(
+                {"ok": False, "error": "No se puede ingresar una fecha u hora anterior a hoy."},
+                status=400,
+            )
+
         try:
             with transaction.atomic():
                 tecnico = obtener_tecnicos_activos().get(pk=tecnico_id)
 
-                # Resolver kit: prioriza kit_id enviado si existe, o busca por tipo_servicio
                 kit_asignado = None
                 if kit_id_post.isdigit():
                     kit_asignado = (
@@ -179,7 +202,6 @@ class ObraCreateView(TemplateView):
                         f"No hay kits disponibles para el tipo de servicio '{tipo_servicio}'."
                     )
 
-                # Validar y descontar stock de todos los materiales del kit antes de guardar la obra
                 usuario_mov = (
                     request.user
                     if getattr(request, "user", None) and request.user.is_authenticated
@@ -213,39 +235,38 @@ class ObraCreateView(TemplateView):
 
                 presupuesto_final = total_kit + MONTO_EXTRA_OBRA
 
-                contacto_formateado = f"{contacto_planta} ({telefono_contacto})"
+                contacto_formateado = f"{contacto_planta} ({telefono_limpio})"[:150]
 
                 cliente = Cliente.objects.filter(razon_social__iexact=cliente_nombre).first()
                 if cliente is None:
                     rut_temporal = f"SIN-RUT-{OrdenTrabajo.objects.count() + 1}-{int(datetime.now().timestamp())}"[:20]
                     cliente = Cliente.objects.create(
-                        razon_social=cliente_nombre,
+                        razon_social=cliente_nombre[:200],
                         rut=rut_temporal,
-                        direccion=direccion_faena,
+                        direccion=direccion_faena[:255],
                         contacto=contacto_formateado,
                     )
                 else:
                     cliente.contacto = contacto_formateado
                     if direccion_faena:
-                        cliente.direccion = direccion_faena
+                        cliente.direccion = direccion_faena[:255]
                     cliente.save()
 
                 detalle_instrucciones = (
-                    f"[{urgencia}] Contacto en planta: {contacto_planta} | Tel: {telefono_contacto}\n"
+                    f"[{urgencia}] Contacto en planta: {contacto_planta} | Tel: {telefono_limpio}\n"
                     f"{instrucciones}"
                 )
 
                 orden_kwargs = {
                     "cliente": cliente,
                     "tecnico": tecnico,
-                    "tipo_servicio": tipo_servicio,
+                    "tipo_servicio": tipo_servicio[:100],
                     "fecha_programada": dt_programada.date(),
-                    "direccion": direccion_faena,
+                    "direccion": direccion_faena[:255],
                     "estado": "programada",
                     "observacion_auditoria": detalle_instrucciones,
                 }
 
-                # Guarda presupuesto_total y kit si existen en OrdenTrabajo
                 campos_orden = {f.name for f in OrdenTrabajo._meta.get_fields()}
                 if "presupuesto_total" in campos_orden:
                     orden_kwargs["presupuesto_total"] = presupuesto_final

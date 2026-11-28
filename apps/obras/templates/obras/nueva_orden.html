@@ -25,15 +25,22 @@
             <div class="row g-3 mb-4">
                 <div class="col-md-4">
                     <label for="cliente" class="form-label small fw-semibold">Cliente <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control form-control-sm" id="cliente" name="cliente_nombre" required>
+                    <input type="text" class="form-control form-control-sm" id="cliente" name="cliente_nombre" maxlength="200" required>
                 </div>
                 <div class="col-md-4">
                     <label for="contactoPlanta" class="form-label small fw-semibold">Contacto Autorizado en Planta <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control form-control-sm" id="contactoPlanta" name="contacto_planta" required>
+                    <input type="text" class="form-control form-control-sm" id="contactoPlanta" name="contacto_planta" maxlength="100" required>
                 </div>
                 <div class="col-md-4">
                     <label for="telefonoContacto" class="form-label small fw-semibold">Teléfono de Contacto <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control form-control-sm" id="telefonoContacto" name="telefono_contacto" required>
+                    <input type="tel"
+                           class="form-control form-control-sm"
+                           id="telefonoContacto"
+                           name="telefono_contacto"
+                           maxlength="16"
+                           placeholder="Ej: +56912345678, +56 9 1234 5678 o 912345678"
+                           required>
+                    <div class="form-text" style="font-size: 0.72rem;">Formato con +569 / +56 9 o iniciando en 9.</div>
                 </div>
                 <div class="col-md-4">
                     <label for="tipoServicio" class="form-label small fw-semibold">Tipo de Servicio <span class="text-danger">*</span></label>
@@ -65,10 +72,11 @@
                 <div class="col-md-4">
                     <label for="fechaHoraInicio" class="form-label small fw-semibold">Fecha y Hora Programada de Inicio <span class="text-danger">*</span></label>
                     <input type="datetime-local" class="form-control form-control-sm" id="fechaHoraInicio" name="fecha_hora_inicio" required>
+                    <div class="form-text" style="font-size: 0.72rem;">No se permiten fechas u horas anteriores a hoy.</div>
                 </div>
                 <div class="col-12">
                     <label for="direccionFaena" class="form-label small fw-semibold">Dirección de Faena <span class="text-danger">*</span></label>
-                    <input type="text" class="form-control form-control-sm" id="direccionFaena" name="direccion_faena" required>
+                    <input type="text" class="form-control form-control-sm" id="direccionFaena" name="direccion_faena" maxlength="255" required>
                 </div>
             </div>
 
@@ -103,6 +111,18 @@
 
         </form>
     </div>
+
+    <script>
+        (function () {
+            const inputFecha = document.getElementById("fechaHoraInicio");
+            if (inputFecha) {
+                const ahora = new Date();
+                const pad = (n) => String(n).padStart(2, "0");
+                const minLocal = `${ahora.getFullYear()}-${pad(ahora.getMonth() + 1)}-${pad(ahora.getDate())}T${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`;
+                inputFecha.min = minLocal;
+            }
+        })();
+    </script>
 
     <!-- Enlace al archivo JavaScript independiente de validación y guardado -->
     <script src="{% static 'js/ver_obras.js' %}"></script>
