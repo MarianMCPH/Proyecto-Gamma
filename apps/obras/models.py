@@ -46,7 +46,7 @@ class OrdenTrabajo(models.Model):
     fecha_programada = models.DateField()
     direccion = models.CharField(max_length=255)
     estado = models.CharField(max_length=30, choices=ESTADOS, default="programada")
-    
+
     # Campos agregados por Luciano para el módulo de Obras Canceladas
     fecha_cancelacion = models.DateTimeField(null=True, blank=True)
     razon_cancelacion = models.CharField(max_length=150, blank=True, null=True)
@@ -176,7 +176,7 @@ class FirmaDigital(models.Model):
         return f"Firma OT #{self.orden.pk} - {self.nombre_firmante}"
 
 
-#Todavia no se hace uso de esta tabla (implementarla si hace fatla en el html)
+# Todavia no se hace uso de esta tabla (implementarla si hace fatla en el html)
 class Presupuesto(models.Model):
     """Presupuestos o hallazgos/requerimientos adicionales asociados a una orden de trabajo."""
 
@@ -194,6 +194,7 @@ class Presupuesto(models.Model):
 
     def __str__(self):
         return f"Presupuesto #{self.pk} - OT #{self.orden.pk}"
+
 
 class ReporteGenerado(models.Model):
     """Historial de reportes generados desde el Panel Administrativo."""

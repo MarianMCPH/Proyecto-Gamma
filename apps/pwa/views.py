@@ -18,28 +18,20 @@ from apps.inventario.models import Material, MovimientoInventario
 try:
     # Kits de materiales por tipo de servicio (módulo Kits de Herramientas de inventario)
     from apps.inventario.models import KitHerramientas
-except ImportError:          # rama que todavía no tiene el modelo de kits
+except ImportError:  # rama que todavía no tiene el modelo de kits
     KitHerramientas = None
+
 from apps.obras.models import Checklist, EvidenciaFotografica, FirmaDigital, OrdenTrabajo
 
 
-class Formulario(TemplateView):
-
-    template_name = 'pwa/formulario_tecnico.html'
-
-class Insumos(TemplateView):
-
-    template_name = 'pwa/consumo_insumos.html'
-
-
 # =====================================================================
-# Solicitudes, Evidencias, Firma Mandante y Sincronización
+# Configuración y utilidades comunes de la PWA
 # =====================================================================
 
 CLAVE_SESION_ORDEN = "pwa_orden_actual"
 ESTADOS_BLOQUEADOS = {"aprobada", "facturada", "cancelada"}
-MAX_FOTO_KB = 500            # requisito: fotos bajo 500 KB (la PWA las comprime antes de enviar)
-PREFIJO_SOLICITUD = "Solicitud desde terreno"       # marca los MovimientoInventario que son solicitudes
+MAX_FOTO_KB = 500  # requisito: fotos bajo 500 KB (la PWA las comprime antes de enviar)
+PREFIJO_SOLICITUD = "Solicitud desde terreno"  # marca los MovimientoInventario que son solicitudes
 
 PASOS_FAENA = [
     (1, "Formulario"),
@@ -50,21 +42,21 @@ PASOS_FAENA = [
 ]
 
 
-def obtener_orden_actual(request):
+def obtener_orden_actual(request, orden_id=None):
     """Orden con la que trabaja el técnico en la PWA.
 
-    1) ?orden=<id> en la URL (queda guardada en la sesión para los pasos siguientes)
+    1) orden_id explícito en URL o ?orden=<id> en query string (queda guardado en sesión)
     2) la guardada en la sesión
     3) si no hay ninguna, la orden más reciente programada o en proceso
        (del técnico conectado, si hay login)
     """
     qs = OrdenTrabajo.objects.select_related("cliente", "tecnico")
-    orden_id = request.GET.get("orden") or request.session.get(CLAVE_SESION_ORDEN)
+    candidato_id = orden_id or request.GET.get("orden") or request.session.get(CLAVE_SESION_ORDEN)
 
     orden = None
-    if orden_id:
+    if candidato_id:
         try:
-            orden = qs.filter(pk=int(orden_id)).first()
+            orden = qs.filter(pk=int(candidato_id)).first()
         except (TypeError, ValueError):
             orden = None
 
@@ -87,6 +79,28 @@ def nombre_usuario(usuario):
     return usuario.get_full_name().strip() or usuario.username
 
 
+def orden_cancelada(orden):
+    return (orden.estado or "").strip().lower() == "cancelada"
+
+
+def orden_bloqueada(orden):
+    return bool(orden.inmutable) or (orden.estado or "").strip().lower() in ESTADOS_BLOQUEADOS
+
+
+def motivo_bloqueo(orden):
+    """Texto para el técnico de por qué la orden ya no admite cambios ('' si no está bloqueada)."""
+    if orden_cancelada(orden):
+        razon = (getattr(orden, "razon_cancelacion", "") or "").strip()
+        return (
+            f"La obra #{orden.pk} fue cancelada"
+            + (f" (motivo: {razon})" if razon else "")
+            + " y no admite cambios."
+        )
+    if orden_bloqueada(orden):
+        return f"La orden #{orden.pk} ya fue aprobada por administración y no admite cambios."
+    return ""
+
+
 def datos_faena(orden):
     """Datos mínimos de la orden que necesita el JS (se entregan con json_script)."""
     if orden is None:
@@ -102,25 +116,6 @@ def datos_faena(orden):
     }
 
 
-def orden_cancelada(orden):
-    return (orden.estado or "").strip().lower() == "cancelada"
-
-
-def orden_bloqueada(orden):
-    return orden.inmutable or (orden.estado or "").strip().lower() in ESTADOS_BLOQUEADOS
-
-
-def motivo_bloqueo(orden):
-    """Texto para el técnico de por qué la orden ya no admite cambios ('' si no está bloqueada)."""
-    if orden_cancelada(orden):
-        # razon_cancelacion lo agrega el módulo de Obras Canceladas (puede no existir en ramas antiguas)
-        razon = (getattr(orden, "razon_cancelacion", "") or "").strip()
-        return f"La obra #{orden.pk} fue cancelada" + (f" (motivo: {razon})" if razon else "") + " y no admite cambios."
-    if orden_bloqueada(orden):
-        return f"La orden #{orden.pk} ya fue aprobada por administración y no admite cambios."
-    return ""
-
-
 class OrdenPWAMixin:
     """Agrega la orden actual, sus datos y la etapa del servicio al contexto de las pantallas de la PWA."""
 
@@ -129,7 +124,7 @@ class OrdenPWAMixin:
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        orden = obtener_orden_actual(self.request)
+        orden = obtener_orden_actual(self.request, orden_id=kwargs.get("orden_id"))
         context["orden"] = orden
         context["faena"] = datos_faena(orden)
         context["pasos"] = PASOS_FAENA
@@ -159,8 +154,11 @@ def solicitudes_de_orden(orden):
     if orden is None:
         return []
     filas = []
-    movimientos = (MovimientoInventario.objects.select_related("material")
-                   .filter(orden=orden, motivo__startswith=PREFIJO_SOLICITUD))
+    movimientos = (
+        MovimientoInventario.objects.select_related("material")
+        .filter(orden=orden, motivo__startswith=PREFIJO_SOLICITUD)
+        .order_by("-id")
+    )
     for m in movimientos:
         slug, label = estado_solicitud(m.estado_validacion)
         filas.append({
@@ -168,7 +166,8 @@ def solicitudes_de_orden(orden):
             "codigo": f"#SOL-{m.pk}",
             "articulo": m.material.nombre,
             "cantidad": f"{formato_cantidad(m.cantidad)} {m.material.unidad_medida}",
-            "estado": slug, "estado_label": label,
+            "estado": slug,
+            "estado_label": label,
             "fecha": m.fecha,
         })
     return filas
@@ -176,8 +175,9 @@ def solicitudes_de_orden(orden):
 
 def kits_de_orden(orden):
     """Kit(s) de la orden.
-    1) El kit asignado a la obra al crearla (OrdenTrabajo.kit).
-    2) Si no tiene uno, los kits activos de su tipo de servicio (sin importar mayúsculas)."""
+    1) El kit asignado a la obra al crearla (OrdenTrabajo.kit), si existe.
+    2) Si no tiene uno, los kits activos de su tipo de servicio (sin importar mayúsculas).
+    """
     if KitHerramientas is None:
         return []
     if orden is None:
@@ -185,44 +185,18 @@ def kits_de_orden(orden):
     kit_id = getattr(orden, "kit_id", None)
     if kit_id:
         return KitHerramientas.objects.filter(pk=kit_id)
-    return KitHerramientas.objects.filter(activo=True, tipo_servicio__iexact=(orden.tipo_servicio or "").strip())
+    return KitHerramientas.objects.filter(
+        activo=True,
+        tipo_servicio__iexact=(orden.tipo_servicio or "").strip(),
+    )
 
 
 def materiales_del_kit(orden):
-    """Materiales que el técnico puede pedir o consumir en esta orden: los de su(s) kit(s).
-    También sirve para la pantalla de Consumo de Insumos (Paso 2)."""
+    """Materiales que el técnico puede pedir o consumir en esta orden: los de su(s) kit(s)."""
     kits = kits_de_orden(orden)
     if not kits:
         return Material.objects.none()
     return Material.objects.filter(detalles_kit__kit__in=kits).distinct().order_by("nombre")
-
-
-class Solicitudes(OrdenPWAMixin, TemplateView):
-
-    template_name = 'pwa/solicitudes_insumos.html'
-    paso_actual = 2
-    detalle_paso = "solicitud de piezas o insumos"
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        orden = context["orden"]
-        context["kits_disponibles"] = KitHerramientas is not None
-        context["kits"] = list(kits_de_orden(orden))
-        context["materiales"] = materiales_del_kit(orden)
-        context["mis_solicitudes"] = solicitudes_de_orden(orden)
-        return context
-
-
-class Evidencias(OrdenPWAMixin, TemplateView):
-
-    template_name = 'pwa/evidencia_fotografica.html'
-    paso_actual = 3
-
-
-class FirmaMandante(OrdenPWAMixin, TemplateView):
-
-    template_name = 'pwa/firma_mandante.html'
-    paso_actual = 4
 
 
 def nombre_archivo(evidencia):
@@ -243,9 +217,12 @@ def tipo_evidencia(evidencia):
 
 def verificar_orden(orden):
     """Revisión previa al cierre: checklist, materiales, fotos y firma registrados en la base de datos."""
-    # Checklist técnico de la orden
-    checklist = (Checklist.objects.filter(orden=orden).prefetch_related("detalles")
-                 .order_by("-id").first())
+    checklist = (
+        Checklist.objects.filter(orden=orden)
+        .prefetch_related("detalles")
+        .order_by("-id")
+        .first()
+    )
     if checklist is None:
         v_checklist = {"ok": False, "texto": "Sin registrar"}
     else:
@@ -256,24 +233,32 @@ def verificar_orden(orden):
         else:
             v_checklist = {"ok": True, "texto": f"Completado ({len(detalles)} ítems)"}
 
-    # Materiales consumidos: movimientos de la orden que no son solicitudes ni rechazados
-    materiales = (MovimientoInventario.objects.filter(orden=orden)
-                  .exclude(motivo__startswith=PREFIJO_SOLICITUD)
-                  .exclude(estado_validacion__iexact="rechazada").count())
-    v_materiales = ({"ok": True, "texto": f"{materiales} registro(s) de consumo"} if materiales
-                    else {"ok": False, "texto": "Sin registrar"})
+    materiales = (
+        MovimientoInventario.objects.filter(orden=orden)
+        .exclude(motivo__startswith=PREFIJO_SOLICITUD)
+        .exclude(estado_validacion__iexact="rechazada")
+        .count()
+    )
+    v_materiales = (
+        {"ok": True, "texto": f"{materiales} registro(s) de consumo"}
+        if materiales
+        else {"ok": False, "texto": "Sin registrar"}
+    )
 
-    # Fotos (Paso 3)
     tipos = [tipo_evidencia(e) for e in EvidenciaFotografica.objects.filter(orden=orden)]
     antes = tipos.count("antes")
     despues = tipos.count("despues")
-    v_fotos = {"ok": bool(antes and despues),
-               "texto": f"{antes} antes · {despues} después" if (antes or despues) else "Sin fotos adjuntas"}
+    v_fotos = {
+        "ok": bool(antes and despues),
+        "texto": f"{antes} antes · {despues} después" if (antes or despues) else "Sin fotos adjuntas",
+    }
 
-    # Firma (Paso 4)
     firma = FirmaDigital.objects.filter(orden=orden).first()
-    v_firma = ({"ok": True, "texto": f"Registrada: {firma.nombre_firmante}"} if firma
-               else {"ok": False, "texto": "Sin firma del mandante"})
+    v_firma = (
+        {"ok": True, "texto": f"Registrada: {firma.nombre_firmante}"}
+        if firma
+        else {"ok": False, "texto": "Sin firma del mandante"}
+    )
 
     return firma, [
         {"nombre": "Checklist técnico", **v_checklist},
@@ -283,10 +268,61 @@ def verificar_orden(orden):
     ]
 
 
-class SincronizacionFinal(OrdenPWAMixin, TemplateView):
+# =====================================================================
+# Vistas de las pantallas de la PWA
+# =====================================================================
 
-    template_name = 'pwa/sincronizacion_faena.html'
+class Formulario(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/formulario_tecnico.html"
+    paso_actual = 1
+    detalle_paso = "checklist técnico y observaciones"
+
+
+class Insumos(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/consumo_insumos.html"
+    paso_actual = 2
+    detalle_paso = "consumo de materiales"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        context["kits_disponibles"] = KitHerramientas is not None
+        context["kits"] = list(kits_de_orden(orden))
+        context["materiales"] = materiales_del_kit(orden)
+        return context
+
+
+class Solicitudes(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/solicitudes_insumos.html"
+    paso_actual = 2
+    detalle_paso = "solicitud de piezas o insumos"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        context["kits_disponibles"] = KitHerramientas is not None
+        context["kits"] = list(kits_de_orden(orden))
+        context["materiales"] = materiales_del_kit(orden)
+        context["mis_solicitudes"] = solicitudes_de_orden(orden)
+        return context
+
+
+class Evidencias(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/evidencia_fotografica.html"
+    paso_actual = 3
+    detalle_paso = "evidencias fotográficas de faena"
+
+
+class FirmaMandante(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/firma_mandante.html"
+    paso_actual = 4
+    detalle_paso = "conformidad y firma del mandante"
+
+
+class SincronizacionFinal(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/sincronizacion_faena.html"
     paso_actual = 5
+    detalle_paso = "verificación y cierre de faena"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -294,16 +330,14 @@ class SincronizacionFinal(OrdenPWAMixin, TemplateView):
         firma, verificacion = verificar_orden(orden) if orden else (None, [])
         context["firma"] = firma
         context["verificacion"] = verificacion
-        context["cierre_registrado"] = bool(firma and orden.fecha_cierre)
+        context["cierre_registrado"] = bool(firma and orden and orden.fecha_cierre)
         context["estado_orden"] = orden.get_estado_display() if orden else ""
         return context
 
 
-# ---------------------------------------------------------------------
+# =====================================================================
 # API para la cola de sincronización (static/js/faena_store.js)
-# Cada envío trae un uuid_sync: si llega dos veces (reintento sin red),
-# el servidor responde OK sin duplicar el registro.
-# ---------------------------------------------------------------------
+# =====================================================================
 
 class ErrorEnvio(Exception):
     def __init__(self, mensaje, status=400):
@@ -369,7 +403,6 @@ class EnvioPWAView(View):
         except ErrorEnvio as e:
             return JsonResponse({"ok": False, "error": e.mensaje}, status=e.status)
         except IntegrityError:
-            # Mismo uuid_sync enviado en paralelo: ya quedó guardado
             return JsonResponse({"ok": True, "duplicado": True})
 
     def procesar(self, request, payload):
@@ -377,8 +410,7 @@ class EnvioPWAView(View):
 
 
 class ApiSolicitud(EnvioPWAView):
-    """Solicitud desde terreno de un material del kit del servicio -> MovimientoInventario pendiente
-    (la ve Bodega en inventario/)."""
+    """Solicitud desde terreno de un material del kit del servicio -> MovimientoInventario pendiente."""
 
     def procesar(self, request, payload):
         uuid_sync = uuid_valido(payload.get("uuid_sync"))
@@ -422,11 +454,17 @@ class ApiSolicitud(EnvioPWAView):
         )
         codigo = f"SOL-{registro.pk}"
 
-        # Fotos de la falla: quedan como evidencia de la orden (archivo con prefijo "falla_<codigo>")
         for i, foto in enumerate(fotos, start=1):
-            archivo, peso_kb = imagen_desde_data_url(foto.get("dataUrl") if isinstance(foto, dict) else foto,
-                                                     f"falla_{codigo}_{i}.jpg")
-            datos_foto = {"orden": orden, "uuid_sync": f"{uuid_sync[:58]}-f{i}", "url_imagen": archivo, "peso_kb": peso_kb}
+            archivo, peso_kb = imagen_desde_data_url(
+                foto.get("dataUrl") if isinstance(foto, dict) else foto,
+                f"falla_{codigo}_{i}.jpg",
+            )
+            datos_foto = {
+                "orden": orden,
+                "uuid_sync": f"{uuid_sync[:58]}-f{i}",
+                "url_imagen": archivo,
+                "peso_kb": peso_kb,
+            }
             if "tipo" in {f.name for f in EvidenciaFotografica._meta.get_fields()}:
                 datos_foto["tipo"] = "falla"
             EvidenciaFotografica.objects.create(**datos_foto)
@@ -434,18 +472,21 @@ class ApiSolicitud(EnvioPWAView):
 
 
 class ApiCancelarSolicitud(EnvioPWAView):
-    """Cancela una solicitud que Bodega todavía no revisa.
-    Una solicitud pendiente aún no mueve stock (el stock se rebaja al aprobarla), por eso se elimina.
-    """
+    """Cancela una solicitud pendiente antes de ser revisada por Bodega."""
 
     def procesar(self, request, payload):
         uuid_sync = uuid_valido(payload.get("uuid_sync"))
-        registro = MovimientoInventario.objects.filter(uuid_sync=uuid_sync, motivo__startswith=PREFIJO_SOLICITUD).first()
+        registro = MovimientoInventario.objects.filter(
+            uuid_sync=uuid_sync, motivo__startswith=PREFIJO_SOLICITUD
+        ).first()
         if registro is None:
             return {"cancelada": True, "ya_no_existia": True}
         slug, label = estado_solicitud(registro.estado_validacion)
         if slug != "pendiente":
-            raise ErrorEnvio(f"La solicitud ya fue {label.lower()} por Bodega y no se puede cancelar.", status=409)
+            raise ErrorEnvio(
+                f"La solicitud ya fue {label.lower()} por Bodega y no se puede cancelar.",
+                status=409,
+            )
         if registro.orden and orden_bloqueada(registro.orden):
             raise ErrorEnvio(motivo_bloqueo(registro.orden), status=409)
         for ev in EvidenciaFotografica.objects.filter(uuid_sync__startswith=f"{uuid_sync[:58]}-f"):
@@ -469,10 +510,15 @@ class ApiEvidencia(EnvioPWAView):
         if tipo not in {"antes", "despues"}:
             raise ErrorEnvio("Tipo de foto no válido (antes/despues).")
         bloque = int(payload.get("bloque") or 1)
-        # El tipo y el bloque quedan en el nombre del archivo: el modelo no tiene un campo para eso
-        archivo, peso_kb = imagen_desde_data_url(payload.get("dataUrl"), f"{tipo}_OT-{orden.pk}_b{bloque}.jpg")
-        datos = {"orden": orden, "uuid_sync": uuid_sync, "url_imagen": archivo, "peso_kb": peso_kb}
-        # Campos `tipo` y `descripcion` del modelo (si la rama aún no los tiene, se omiten)
+        archivo, peso_kb = imagen_desde_data_url(
+            payload.get("dataUrl"), f"{tipo}_OT-{orden.pk}_b{bloque}.jpg"
+        )
+        datos = {
+            "orden": orden,
+            "uuid_sync": uuid_sync,
+            "url_imagen": archivo,
+            "peso_kb": peso_kb,
+        }
         campos = {f.name for f in EvidenciaFotografica._meta.get_fields()}
         if "tipo" in campos:
             datos["tipo"] = tipo
