@@ -2,81 +2,38 @@ from django.conf import settings
 from django.db import models
 
 
-class TipoServicio(models.Model):
-    """Catálogo de tipos de servicio técnico (define el checklist asociado)."""
+class Cliente(models.Model):
+    """Mandante o empresa cliente que solicita obras y recibe servicios."""
 
-    nombre = models.CharField(max_length=100, unique=True)
-    descripcion = models.CharField(max_length=255, blank=True, null=True)
-    activo = models.BooleanField(default=True)
-
-    class Meta:
-        db_table = "TipoServicio"
-
-    def __str__(self):
-        return self.nombre
-
-
-class Obra(models.Model):
-    """Obra o instalación donde se ejecutan los servicios de FYAG SpA."""
-
-    ESTADO_CHOICES = [
-        ("PENDIENTE", "Pendiente"),
-        ("EN_PROCESO", "En proceso"),
-        ("PAUSADA", "Pausada"),
-        ("FINALIZADA", "Finalizada"),
-        ("CANCELADA", "Cancelada"),
-    ]
-
-    codigo = models.CharField(max_length=30, unique=True)
-    nombre = models.CharField(max_length=150)
-    cliente_nombre = models.CharField(max_length=150)
-    cliente_telefono = models.CharField(max_length=30, blank=True, null=True)
+    # Datos del diagrama relacional para la entidad Cliente
+    razon_social = models.CharField(max_length=200)
+    rut = models.CharField(max_length=20, unique=True)
     direccion = models.CharField(max_length=255)
-    comuna = models.CharField(max_length=100, blank=True, null=True)
-    latitud = models.DecimalField(max_digits=9, decimal_places=6, blank=True, null=True)
-    longitud = models.DecimalField(max_digits=9, decimal_places=6, blank=True, null=True)
-    descripcion = models.TextField(blank=True, null=True)
-
-    es_emergencia = models.BooleanField(default=False)
-    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default="PENDIENTE")
-
-    fecha_inicio = models.DateField(blank=True, null=True)
-    fecha_termino_estimada = models.DateField(blank=True, null=True)
-    fecha_creacion = models.DateTimeField(auto_now_add=True)
+    contacto = models.CharField(max_length=150)
 
     class Meta:
-        db_table = "Obra"
+        db_table = "Cliente"
 
     def __str__(self):
-        return f"{self.codigo} - {self.nombre}"
+        return f"{self.razon_social} ({self.rut})"
 
 
 class OrdenTrabajo(models.Model):
-    """Orden de trabajo asignada a un técnico dentro de una obra."""
+    """Obra o servicio asignado a un técnico para un cliente, gestionado en web y PWA."""
 
-    ESTADO_CHOICES = [
-        ("ASIGNADA", "Asignada"),
-        ("EN_CURSO", "En curso"),
-        ("FINALIZADA", "Finalizada"),
-        ("CANCELADA", "Cancelada"),
+    ESTADOS = [
+        ("programada", "Programada"),
+        ("en_proceso", "En proceso"),
+        ("pendiente_auditoria", "Pendiente de auditoría"),
+        ("aprobada", "Aprobada"),
+        ("observada", "Observada"),
+        ("facturada", "Facturada"),
+        ("cancelada", "Cancelada"),
     ]
 
-    ETAPA_CHOICES = [
-        ("DETALLE", "Detalle de obra"),
-        ("FORMULARIO", "Formulario técnico"),
-        ("INSUMOS", "Consumo de insumos"),
-        ("FINALIZADO", "Finalizado"),
-    ]
-
-    obra = models.ForeignKey(
-        Obra,
-        on_delete=models.CASCADE,
-        related_name="ordenes_trabajo",
-    )
-    tipo_servicio = models.ForeignKey(
-        TipoServicio,
-        on_delete=models.PROTECT,
-        related_name="ordenes_trabajo",
+    # Relaciones principales del diagrama (solicita -> Cliente, asignado a -> técnico/usuario)
+    cliente = models.ForeignKey(
+        Cliente, on_delete=models.PROTECT, related_name="ordenes_trabajo"
     )
     tecnico = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -84,19 +41,182 @@ class OrdenTrabajo(models.Model):
         related_name="ordenes_asignadas",
     )
 
-    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default="ASIGNADA")
-    etapa_actual = models.CharField(max_length=20, choices=ETAPA_CHOICES, default="DETALLE")
+    # Campos base de OrdenTrabajo en el diagrama
+    tipo_servicio = models.CharField(max_length=100)
+    fecha_programada = models.DateField()
+    direccion = models.CharField(max_length=255)
+    estado = models.CharField(max_length=30, choices=ESTADOS, default="programada")
 
-    fecha_asignacion = models.DateTimeField(auto_now_add=True)
-    fecha_inicio_real = models.DateTimeField(blank=True, null=True)
-    fecha_fin_real = models.DateTimeField(blank=True, null=True)
+    # Campos agregados por Luciano para el módulo de Obras Canceladas
+    fecha_cancelacion = models.DateTimeField(null=True, blank=True)
+    razon_cancelacion = models.CharField(max_length=150, blank=True, null=True)
+    materiales_restaurados = models.BooleanField(default=False)
 
-    gps_obtenido = models.BooleanField(default=False)
-    latitud_inicio = models.DecimalField(max_digits=9, decimal_places=6, blank=True, null=True)
-    longitud_inicio = models.DecimalField(max_digits=9, decimal_places=6, blank=True, null=True)
+    # Respaldo para inicio de faena con GPS en PWA y control de auditoría/cierre
+    latitud_inicio = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
+    longitud_inicio = models.DecimalField(
+        max_digits=9, decimal_places=6, null=True, blank=True
+    )
+    fecha_inicio_faena = models.DateTimeField(null=True, blank=True)
+    fecha_cierre = models.DateTimeField(null=True, blank=True)
+
+    # Trazabilidad de auditoría administrativa y bloqueo de inmutabilidad tras cierre/aprobación
+    auditor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="ordenes_auditadas",
+        null=True,
+        blank=True,
+    )
+    fecha_auditoria = models.DateTimeField(null=True, blank=True)
+    observacion_auditoria = models.TextField(blank=True, null=True)
+    inmutable = models.BooleanField(default=False)
+    desactivada_gestion = models.BooleanField(default=False)
 
     class Meta:
         db_table = "OrdenTrabajo"
 
     def __str__(self):
-        return f"OT #{self.id} - {self.obra.codigo} ({self.tipo_servicio.nombre})"
+        return f"OT #{self.pk} - {self.cliente.razon_social}"
+
+
+class Checklist(models.Model):
+    """Protocolo de revisión técnica asociado a una orden de trabajo en la PWA."""
+
+    # Campos del diagrama para Checklist y sincronización offline/online
+    orden = models.ForeignKey(
+        OrdenTrabajo, on_delete=models.CASCADE, related_name="checklists"
+    )
+    uuid_sync = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    categoria_faena = models.CharField(max_length=120)
+    fecha_ejecucion = models.DateTimeField(null=True, blank=True)
+
+    # Observaciones generales registradas por el técnico en terreno
+    observaciones = models.TextField(blank=True, null=True)
+
+    class Meta:
+        db_table = "Checklist"
+
+    def __str__(self):
+        return f"Checklist #{self.pk} - OT #{self.orden.pk}"
+
+
+class DetalleChecklist(models.Model):
+    """Ítems individuales del checklist técnico y su validación obligatoria."""
+
+    # Campos del diagrama para DetalleChecklist
+    checklist = models.ForeignKey(
+        Checklist, on_delete=models.CASCADE, related_name="detalles"
+    )
+    item = models.CharField(max_length=255)
+    resultado = models.CharField(max_length=255)
+    obligatorio = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = "DetalleChecklist"
+
+    def __str__(self):
+        return f"{self.item}: {self.resultado}"
+
+
+class EvidenciaFotografica(models.Model):
+    """Respaldo fotográfico capturado en la PWA con compresión (< 500 KB) y tolerancia a red."""
+
+    # Campos del diagrama para EvidenciaFotografica y sincronización
+    orden = models.ForeignKey(
+        OrdenTrabajo, on_delete=models.CASCADE, related_name="evidencias"
+    )
+    uuid_sync = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    url_imagen = models.ImageField(upload_to="evidencias_obras/")
+    peso_kb = models.PositiveIntegerField(null=True, blank=True)
+    fecha_captura = models.DateTimeField(auto_now_add=True)
+
+    # Qué muestra la foto y la observación del técnico (los envía la PWA)
+    TIPO_ANTES = "antes"
+    TIPO_DESPUES = "despues"
+    TIPO_FALLA = "falla"
+    TIPO_CHOICES = [
+        (TIPO_ANTES, "Antes"),
+        (TIPO_DESPUES, "Después"),
+        (TIPO_FALLA, "Falla (solicitud de insumos)"),
+    ]
+    tipo = models.CharField(max_length=10, choices=TIPO_CHOICES, blank=True, default="")
+    descripcion = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "EvidenciaFotografica"
+
+    def __str__(self):
+        return f"Evidencia #{self.pk} - OT #{self.orden.pk}"
+
+
+class FirmaDigital(models.Model):
+    """Conformidad del mandante en la PWA mediante lienzo táctil Canvas e inmutabilidad."""
+
+    # Vinculación con la orden y sincronización
+    orden = models.OneToOneField(
+        OrdenTrabajo, on_delete=models.CASCADE, related_name="firma_digital"
+    )
+    uuid_sync = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    imagen_base64_url = models.TextField()
+    nombre_firmante = models.CharField(max_length=150)
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    # Datos de respaldo para auditoría y validez de conformidad
+    rut_firmante = models.CharField(max_length=20, blank=True, null=True)
+    cargo_firmante = models.CharField(max_length=120, blank=True, null=True)
+    hash_integridad = models.CharField(max_length=128, blank=True, null=True)
+
+    class Meta:
+        db_table = "FirmaDigital"
+
+    def __str__(self):
+        return f"Firma OT #{self.orden.pk} - {self.nombre_firmante}"
+
+
+# Todavia no se hace uso de esta tabla (implementarla si hace fatla en el html)
+class Presupuesto(models.Model):
+    """Presupuestos o hallazgos/requerimientos adicionales asociados a una orden de trabajo."""
+
+    # Campos del diagrama para Presupuesto
+    orden = models.ForeignKey(
+        OrdenTrabajo, on_delete=models.CASCADE, related_name="presupuestos"
+    )
+    uuid_sync = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    descripcion = models.TextField()
+    monto_estimado = models.DecimalField(max_digits=12, decimal_places=2)
+    estado = models.CharField(max_length=40)
+
+    class Meta:
+        db_table = "Presupuesto"
+
+    def __str__(self):
+        return f"Presupuesto #{self.pk} - OT #{self.orden.pk}"
+
+
+class ReporteGenerado(models.Model):
+    """Historial de reportes generados desde el Panel Administrativo."""
+
+    titulo = models.CharField(max_length=180)
+    fecha_desde = models.DateField()
+    fecha_hasta = models.DateField()
+    secciones_incluidas = models.JSONField(default=list, blank=True)
+    formato = models.CharField(max_length=10, default="PDF")
+    contenido_html = models.TextField()
+    generado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reportes_generados",
+    )
+    fecha_generacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "reportegenerado"
+        ordering = ["-fecha_generacion", "-id"]
+
+    def __str__(self):
+        return f"{self.titulo} ({self.fecha_desde} al {self.fecha_hasta})"

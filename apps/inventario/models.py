@@ -1,161 +1,119 @@
 from decimal import Decimal
+
 from django.conf import settings
-from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Sum
 
 
-class Insumo(models.Model):
-    """Material o insumo disponible en el inventario central de FYAG SpA."""
+class Material(models.Model):
+    """Catálogo de insumos, repuestos y materiales de bodega / bodega móvil."""
 
-    UNIDAD_CHOICES = [
-        ("UN", "Unidad"),
-        ("MT", "Metro"),
-        ("KG", "Kilogramo"),
-        ("LT", "Litro"),
-        ("CJ", "Caja"),
-    ]
-
-    codigo = models.CharField(max_length=50, unique=True)
+    # Campos base del diagrama relacional para Material
     nombre = models.CharField(max_length=150)
-    descripcion = models.CharField(max_length=255, blank=True, null=True)
-    unidad_medida = models.CharField(max_length=10, choices=UNIDAD_CHOICES, default="UN")
+    codigo = models.CharField(max_length=50, unique=True)
     stock_actual = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    unidad_medida = models.CharField(max_length=30)
+
+    # Umbral para alertas de stock bajo/crítico en el panel administrativo
     stock_minimo = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+
+    # Precio unitario base para presupuestos y kits de herramientas
+    precio_unitario = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+
+    class Meta:
+        db_table = "Material"
+
+    def __str__(self):
+        return f"{self.codigo} - {self.nombre}"
+
+
+class KitHerramientas(models.Model):
+    """Kit de materiales y herramientas asociado a un tipo de servicio."""
+
+    nombre = models.CharField(max_length=150)
+    tipo_servicio = models.CharField(max_length=100)
+    descripcion = models.TextField(blank=True, null=True)
     activo = models.BooleanField(default=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = "Insumo"
-        ordering = ["nombre"]
+        db_table = "KitHerramientas"
+        ordering = ["-id"]
 
     def __str__(self):
-        return f"{self.nombre} ({self.stock_actual} {self.unidad_medida})"
+        return f"{self.nombre} ({self.tipo_servicio})"
+
+    @property
+    def total_presupuesto(self):
+        """Calcula automáticamente el presupuesto total del kit."""
+        total = self.detalles.aggregate(
+            total=Sum(F("cantidad") * F("precio_unitario"))
+        )["total"]
+        return total if total is not None else Decimal("0.00")
 
 
-class ConsumoInsumo(models.Model):
-    """Registro de insumos utilizados en una orden de trabajo."""
+class DetalleKitHerramienta(models.Model):
+    """Material incluido dentro de un kit con su cantidad y precio unitario."""
 
-    orden_trabajo = models.ForeignKey(
-        "obras.OrdenTrabajo",
-        on_delete=models.PROTECT,
-        related_name="consumos_insumos",
+    kit = models.ForeignKey(
+        KitHerramientas, on_delete=models.CASCADE, related_name="detalles"
     )
-    insumo = models.ForeignKey(
-        Insumo,
-        on_delete=models.PROTECT,
-        related_name="consumos",
+    material = models.ForeignKey(
+        Material, on_delete=models.PROTECT, related_name="detalles_kit"
     )
-    tecnico = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        related_name="consumos_registrados",
-    )
-    cantidad = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        validators=[MinValueValidator(Decimal("0.01"))],
-    )
-    confirmado = models.BooleanField(default=False)
-    fecha_registro = models.DateTimeField(auto_now_add=True)
-    fecha_confirmacion = models.DateTimeField(blank=True, null=True)
+    cantidad = models.DecimalField(max_digits=10, decimal_places=2, default=1)
+    precio_unitario = models.DecimalField(max_digits=12, decimal_places=2, default=0)
 
     class Meta:
-        db_table = "ConsumoInsumo"
+        db_table = "DetalleKitHerramienta"
+        unique_together = ("kit", "material")
+
+    @property
+    def subtotal(self):
+        return (self.cantidad or Decimal("0")) * (self.precio_unitario or Decimal("0"))
 
     def __str__(self):
-        return f"OT #{self.orden_trabajo_id} - {self.insumo.nombre}: {self.cantidad}"
+        return f"{self.material.nombre} x{self.cantidad} ({self.kit.nombre})"
 
 
 class MovimientoInventario(models.Model):
-    """Historial de movimientos para actualizar y auditar el inventario central."""
+    """Registro de movimientos de inventario (consumo en obra, ingresos o reversas) y trazabilidad Cardex."""
 
-    TIPO_CHOICES = [
-        ("ENTRADA", "Entrada a bodega"),
-        ("SALIDA_CONSUMO", "Salida por consumo en OT"),
-        ("AJUSTE", "Ajuste de inventario"),
+    TIPOS_MOVIMIENTO = [
+        ("consumo", "Consumo en obra"),
+        ("ingreso", "Ingreso a bodega"),
+        ("reversa", "Reversa compensatoria"),
     ]
 
-    insumo = models.ForeignKey(
-        Insumo,
-        on_delete=models.PROTECT,
-        related_name="movimientos",
+    # Relaciones del diagrama (FK material_id, FK orden_id, FK usuario_id)
+    material = models.ForeignKey(
+        Material, on_delete=models.PROTECT, related_name="movimientos"
     )
-    orden_trabajo = models.ForeignKey(
+    orden = models.ForeignKey(
         "obras.OrdenTrabajo",
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         related_name="movimientos_inventario",
-        blank=True,
         null=True,
+        blank=True,
     )
     usuario = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="movimientos_inventario",
     )
-    tipo = models.CharField(max_length=20, choices=TIPO_CHOICES)
+
+    # Campos base del diagrama para MovimientoInventario y sincronización offline/online
+    uuid_sync = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    tipo_mov = models.CharField(max_length=30, choices=TIPOS_MOVIMIENTO, default="consumo")
     cantidad = models.DecimalField(max_digits=10, decimal_places=2)
-    stock_anterior = models.DecimalField(max_digits=10, decimal_places=2)
-    stock_nuevo = models.DecimalField(max_digits=10, decimal_places=2)
     fecha = models.DateTimeField(auto_now_add=True)
+    motivo = models.CharField(max_length=255, blank=True, null=True)
+
+    # Estado de validación/despacho para solicitudes o movimientos revisados en administración
+    estado_validacion = models.CharField(max_length=30, default="pendiente")
 
     class Meta:
         db_table = "MovimientoInventario"
 
     def __str__(self):
-        return f"{self.tipo} - {self.insumo.nombre} ({self.cantidad})"
-
-
-class SolicitudInsumo(models.Model):
-    """Solicitud de insumos adicionales realizada por el técnico desde terreno."""
-
-    ESTADO_CHOICES = [
-        ("PENDIENTE", "Pendiente"),
-        ("APROBADA", "Aprobada"),
-        ("RECHAZADA", "Rechazada"),
-        ("DESPACHADA", "Despachada"),
-    ]
-
-    orden_trabajo = models.ForeignKey(
-        "obras.OrdenTrabajo",
-        on_delete=models.CASCADE,
-        related_name="solicitudes_insumos",
-    )
-    tecnico = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
-        related_name="solicitudes_insumos",
-    )
-    motivo = models.TextField(blank=True, null=True)
-    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default="PENDIENTE")
-    fecha_solicitud = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        db_table = "SolicitudInsumo"
-
-    def __str__(self):
-        return f"Solicitud #{self.id} - OT #{self.orden_trabajo_id} ({self.estado})"
-
-
-class DetalleSolicitudInsumo(models.Model):
-    """Ítems solicitados dentro de una solicitud de insumos adicionales."""
-
-    solicitud = models.ForeignKey(
-        SolicitudInsumo,
-        on_delete=models.CASCADE,
-        related_name="detalles",
-    )
-    insumo = models.ForeignKey(
-        Insumo,
-        on_delete=models.PROTECT,
-        related_name="detalles_solicitud",
-    )
-    cantidad_solicitada = models.DecimalField(
-        max_digits=10,
-        decimal_places=2,
-        validators=[MinValueValidator(Decimal("0.01"))],
-    )
-
-    class Meta:
-        db_table = "DetalleSolicitudInsumo"
-
-    def __str__(self):
-        return f"Solicitud #{self.solicitud_id}: {self.cantidad_solicitada} {self.insumo.nombre}"
+        return f"{self.get_tipo_mov_display()} - {self.material.nombre} ({self.cantidad} {self.material.unidad_medida})"

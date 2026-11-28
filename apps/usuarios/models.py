@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.db import models
 
+
 class Rol(models.Model):
     """Rol funcional dentro de FYAG SpA (ej. Tecnico, Administrador)."""
 

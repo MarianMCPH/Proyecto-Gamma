@@ -6,6 +6,10 @@ from .views import (
     Evidencias,
     FirmaMandante,
     SincronizacionFinal,
+    ApiSolicitud,
+    ApiCancelarSolicitud,
+    ApiEvidencia,
+    ApiCerrarFaena,
 )
 
 app_name = 'pwa'
@@ -23,4 +27,10 @@ urlpatterns = [
     path('orden/<int:orden_id>/firma/', FirmaMandante.as_view(), name='firma_orden'),
     path('sincronizacion/', SincronizacionFinal.as_view(), name='sincronizacion'),
     path('orden/<int:orden_id>/sincronizacion/', SincronizacionFinal.as_view(), name='sincronizacion_orden'),
+
+    # API de la cola de sincronización offline (static/js/faena_store.js)
+    path('api/solicitud/', ApiSolicitud.as_view(), name='api_solicitud'),
+    path('api/solicitud/cancelar/', ApiCancelarSolicitud.as_view(), name='api_cancelar_solicitud'),
+    path('api/evidencia/', ApiEvidencia.as_view(), name='api_evidencia'),
+    path('api/cerrar-faena/', ApiCerrarFaena.as_view(), name='api_cerrar_faena'),
 ]
