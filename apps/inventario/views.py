@@ -2,6 +2,8 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 
+from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -10,7 +12,43 @@ from django.views import View
 from django.views.generic import TemplateView
 
 from apps.obras.models import OrdenTrabajo
+from apps.usuarios.views import obtener_rol_usuario, tiene_rol_permitido
 from .models import DetalleKitHerramienta, KitHerramientas, Material, MovimientoInventario
+
+ROLES_LECTURA_INVENTARIO = {
+    "Administrador General",
+    "Administrador Auditor",
+    "Administrador Gestor",
+}
+
+ROLES_GESTION_INVENTARIO = {
+    "Administrador General",
+    "Administrador Gestor",
+}
+
+
+class RolInventarioMixin(LoginRequiredMixin):
+    """Control de acceso por rol para las vistas de inventario y kits."""
+
+    roles_permitidos = ROLES_LECTURA_INVENTARIO
+    login_url = "core:login"
+
+    def dispatch(self, request, *args, **kwargs):
+        if not request.user.is_authenticated:
+            return self.handle_no_permission()
+
+        if not tiene_rol_permitido(request.user, self.roles_permitidos):
+            if request.headers.get("x-requested-with") == "XMLHttpRequest":
+                return JsonResponse(
+                    {"ok": False, "error": "No tienes permisos para realizar esta acción."},
+                    status=403,
+                )
+            messages.error(request, "No tienes permisos para acceder a este módulo.")
+            if obtener_rol_usuario(request.user) == "tecnico":
+                return redirect("obras:itinerario")
+            return redirect("core:dashboard")
+
+        return super().dispatch(request, *args, **kwargs)
 
 
 def _formatear_clp(monto) -> str:
@@ -47,12 +85,10 @@ def _parsear_clp_decimal(valor, default="0") -> Decimal:
     if not limpio:
         return Decimal(default)
 
-    # Si tiene coma decimal (ej. 125.990,50 o 125,5)
     if "," in limpio:
         limpio = limpio.replace(".", "").replace(",", ".")
         return Decimal(limpio)
 
-    # Si tiene puntos, verificar si son separadores de miles (ej. 125.990 o 1.250.000)
     if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+", limpio):
         return Decimal(limpio.replace(".", ""))
 
@@ -87,10 +123,11 @@ def _obtener_tipos_servicio():
 CLAVE_SESION_SOLICITUDES_OCULTAS = "solicitudes_insumos_ocultas"
 
 
-class SolicitudInsumo(TemplateView):
+class SolicitudInsumo(RolInventarioMixin, TemplateView):
     """Vista para listar y filtrar las solicitudes de insumos enviadas desde terreno."""
 
     template_name = "inventario/solicitudes_insumos.html"
+    roles_permitidos = ROLES_LECTURA_INVENTARIO
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -189,11 +226,14 @@ class SolicitudInsumo(TemplateView):
         context["mostrando_historial"] = mostrando_historial
         context["total_historial"] = total_historial
         context["total_ocultas"] = len(ids_ocultos)
+        context["puede_gestionar_inventario"] = tiene_rol_permitido(self.request.user, ROLES_GESTION_INVENTARIO)
         return context
 
 
-class LimpiarSolicitudesInsumoView(View):
+class LimpiarSolicitudesInsumoView(RolInventarioMixin, View):
     """Oculta de la bandeja principal las solicitudes seleccionadas sin borrarlas de la BD."""
+
+    roles_permitidos = ROLES_GESTION_INVENTARIO
 
     def post(self, request, *args, **kwargs):
         try:
@@ -229,10 +269,11 @@ class LimpiarSolicitudesInsumoView(View):
         return JsonResponse({"ok": True, "actualizadas": len(ids_nuevos)})
 
 
-class DetalleSolicitudView(TemplateView):
+class DetalleSolicitudView(RolInventarioMixin, TemplateView):
     """Vista para revisar, aprobar o rechazar el detalle de una solicitud de insumos."""
 
     template_name = "inventario/detalle_solicitud.html"
+    roles_permitidos = ROLES_LECTURA_INVENTARIO
 
     def _obtener_movimiento(self):
         solicitud_id = (
@@ -279,6 +320,7 @@ class DetalleSolicitudView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         mov = self._obtener_movimiento()
+        context["puede_gestionar_inventario"] = tiene_rol_permitido(self.request.user, ROLES_GESTION_INVENTARIO)
 
         if not mov:
             context["solicitud"] = None
@@ -377,6 +419,12 @@ class DetalleSolicitudView(TemplateView):
         return context
 
     def post(self, request, *args, **kwargs):
+        if not tiene_rol_permitido(request.user, ROLES_GESTION_INVENTARIO):
+            return JsonResponse(
+                {"ok": False, "error": "Tu rol no permite aprobar ni rechazar solicitudes."},
+                status=403,
+            )
+
         try:
             payload = json.loads(request.body.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
@@ -473,10 +521,11 @@ class DetalleSolicitudView(TemplateView):
             )
 
 
-class KitHerramientasView(TemplateView):
+class KitHerramientasView(RolInventarioMixin, TemplateView):
     """Pantalla 1: Mini inventario de materiales + listado de kits creados con sus acciones."""
 
     template_name = "inventario/kits_herramientas.html"
+    roles_permitidos = ROLES_LECTURA_INVENTARIO
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -506,9 +555,16 @@ class KitHerramientasView(TemplateView):
         context["kits"] = kits_data
         context["materiales"] = materiales
         context["materiales_data"] = materiales_data
+        context["puede_gestionar_inventario"] = tiene_rol_permitido(self.request.user, ROLES_GESTION_INVENTARIO)
         return context
 
     def post(self, request, *args, **kwargs):
+        if not tiene_rol_permitido(request.user, ROLES_GESTION_INVENTARIO):
+            return JsonResponse(
+                {"ok": False, "error": "Tu rol no permite modificar el inventario ni los kits."},
+                status=403,
+            )
+
         accion = (request.POST.get("accion") or "").strip()
 
         if accion == "editar_material":
@@ -603,10 +659,11 @@ class KitHerramientasView(TemplateView):
         return JsonResponse({"ok": False, "error": "Acción no válida."}, status=400)
 
 
-class NuevoMaterialView(TemplateView):
+class NuevoMaterialView(RolInventarioMixin, TemplateView):
     """Pantalla 2A: Pantalla dedicada para ingresar un nuevo material al inventario."""
 
     template_name = "inventario/nuevo_material.html"
+    roles_permitidos = ROLES_GESTION_INVENTARIO
 
     def post(self, request, *args, **kwargs):
         codigo = (request.POST.get("codigo") or "").strip()
@@ -651,10 +708,11 @@ class NuevoMaterialView(TemplateView):
         })
 
 
-class CrearKitView(TemplateView):
+class CrearKitView(RolInventarioMixin, TemplateView):
     """Pantalla 2B: Formulario dedicado para crear un nuevo kit de herramientas."""
 
     template_name = "inventario/crear_kit.html"
+    roles_permitidos = ROLES_GESTION_INVENTARIO
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -738,10 +796,11 @@ class CrearKitView(TemplateView):
             return JsonResponse({"ok": False, "error": "No se pudo guardar el nuevo kit."}, status=500)
 
 
-class DetalleKitView(TemplateView):
+class DetalleKitView(RolInventarioMixin, TemplateView):
     """Pantalla 3: Visualiza un kit con sus materiales, precios y presupuesto total calculado."""
 
     template_name = "inventario/detalle_kit.html"
+    roles_permitidos = ROLES_LECTURA_INVENTARIO
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -767,13 +826,15 @@ class DetalleKitView(TemplateView):
         context["items"] = items
         context["total_presupuesto"] = kit.total_presupuesto
         context["total_presupuesto_clp"] = _formatear_clp(kit.total_presupuesto)
+        context["puede_gestionar_inventario"] = tiene_rol_permitido(self.request.user, ROLES_GESTION_INVENTARIO)
         return context
 
 
-class EditarKitView(TemplateView):
+class EditarKitView(RolInventarioMixin, TemplateView):
     """Permite editar el kit, sus materiales, cantidades y precios."""
 
     template_name = "inventario/editar_kit.html"
+    roles_permitidos = ROLES_GESTION_INVENTARIO
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -848,8 +909,10 @@ class EditarKitView(TemplateView):
             return JsonResponse({"ok": False, "error": "No se pudo actualizar el kit."}, status=500)
 
 
-class EliminarKitView(View):
+class EliminarKitView(RolInventarioMixin, View):
     """Elimina un kit de herramientas."""
+
+    roles_permitidos = ROLES_GESTION_INVENTARIO
 
     def post(self, request, *args, **kwargs):
         kit = KitHerramientas.objects.filter(pk=kwargs.get("pk")).first()

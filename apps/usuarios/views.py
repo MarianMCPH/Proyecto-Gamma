@@ -16,11 +16,50 @@ ROLES_PERMITIDOS = {
     "Administrador General",
     "Administrador Auditor",
     "Administrador Gestor",
-    "Tecnico",
+    "Técnico",
 }
 REGEX_RUT_SIN_PUNTOS = re.compile(r"^\d{7,8}-[\dkK]$")
 REGEX_TELEFONO_CL = re.compile(r"^(?:\+?56\s*)?9\s*\d{4}\s*\d{4}$")
 REGEX_PASSWORD_SEGURA = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d]{8,}$")
+
+
+def _normalizar_rol(texto: str) -> str:
+    """Normaliza tildes y mayúsculas para comparar nombres de rol de forma segura."""
+    if not texto:
+        return ""
+    norm = unicodedata.normalize("NFKD", texto.strip().lower())
+    sin_tildes = "".join(c for c in norm if not unicodedata.combining(c))
+    return " ".join(sin_tildes.split())
+
+
+def obtener_rol_usuario(user) -> str:
+    """Obtiene el nombre normalizado del rol del usuario autenticado."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return ""
+    if getattr(user, "is_superuser", False):
+        return "administrador general"
+
+    perfil = getattr(user, "perfil", None)
+    rol_obj = getattr(perfil, "rol", None) if perfil else None
+    if rol_obj and getattr(rol_obj, "nombre", None):
+        return _normalizar_rol(rol_obj.nombre)
+
+    if getattr(user, "is_staff", False):
+        return "administrador general"
+
+    return "tecnico"
+
+
+def tiene_rol_permitido(user, roles_permitidos) -> bool:
+    """Verifica si el usuario tiene alguno de los roles permitidos."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    if getattr(user, "is_superuser", False):
+        return True
+
+    rol_actual = obtener_rol_usuario(user)
+    permitidos_norm = {_normalizar_rol(r) for r in roles_permitidos}
+    return rol_actual in permitidos_norm
 
 
 def generar_correo_corporativo(nombres: str) -> str:
@@ -61,9 +100,9 @@ class UsuariosView(TemplateView):
                 if (perfil and perfil.rol)
                 else ("Administrador General" if u.is_staff else "Sin rol")
             )
-            rol_clave = rol_nombre.lower()
+            rol_clave = _normalizar_rol(rol_nombre)
 
-            if "tecnico" in rol_clave or "técnico" in rol_clave:
+            if "tecnico" in rol_clave:
                 total_tecnicos += 1
                 categoria = "tecnico"
             elif "admin" in rol_clave:
@@ -188,7 +227,7 @@ class NuevoUsuario(TemplateView):
         first_name = partes_nombre[0]
         last_name = partes_nombre[1] if len(partes_nombre) > 1 else ""
         is_active = estado_cuenta.lower() == "activo"
-        is_staff = "administrador" in rol_nombre.lower()
+        is_staff = "administrador" in _normalizar_rol(rol_nombre)
 
         try:
             with transaction.atomic():
@@ -257,7 +296,7 @@ class DetalleEditarUsuarioView(TemplateView):
         context["rol_actual"] = (
             perfil.rol.nombre
             if (perfil and perfil.rol)
-            else ("Administrador General" if usuario.is_staff else "Tecnico")
+            else ("Administrador General" if usuario.is_staff else "Técnico")
         )
         return context
 
@@ -359,7 +398,7 @@ class DetalleEditarUsuarioView(TemplateView):
         first_name = partes_nombre[0]
         last_name = partes_nombre[1] if len(partes_nombre) > 1 else ""
         is_active = estado_cuenta.lower() == "activo"
-        is_staff = "administrador" in rol_nombre.lower()
+        is_staff = "administrador" in _normalizar_rol(rol_nombre)
 
         try:
             with transaction.atomic():
