@@ -3,11 +3,19 @@
 
 {% block header_title %}Paso 1: Formulario Técnico{% endblock %}
 
-{% block work_id %}ID: #{{ orden.id }} - {{ orden.tipo_servicio.nombre }}{% endblock %}
+{% block work_id %}{% if orden %}ID: #{{ orden.id }} - {{ orden.tipo_servicio }}{% else %}Sin orden activa{% endif %}{% endblock %}
 
 {% block mobile_content %}
     <!-- Estilos específicos -->
     <link rel="stylesheet" href="{% static 'css/formulario.css' %}">
+
+    {% include "pwa/_faena_comun.html" %}
+
+    {% if errores %}
+        <div class="alert alert-danger small" role="alert">
+            {% for e in errores %}<div>{{ e }}</div>{% endfor %}
+        </div>
+    {% endif %}
 
     <!-- Alerta de validación -->
     <div class="alerta-protocolo">
@@ -56,7 +64,7 @@
                     name="observaciones_tecnicas" 
                     class="textarea-autoajustable" 
                     rows="2" 
-                    placeholder="Escriba aquí alguna observación adicional...">{{ formulario_tec.observaciones_tecnicas|default_if_none:"" }}</textarea>
+                    placeholder="Escriba aquí alguna observación adicional...">{{ observaciones }}</textarea>
             </div>
         </div>
     </form>
@@ -66,6 +74,6 @@
 {% endblock %}
 
 {% block navigation_buttons %}
-    <a class="btn btn-sm px-3" href="{% url 'obras:detalle_obra' %}" style="background-color: #4b4f76; color: #fff;">Atrás: Detalles Faena</a>
-    <button type="submit" form="form-tecnico" class="btn btn-sm px-3 text-white" style="background-color: #4b4f76;">Siguiente: Consumo de insumos</button>
+    <a class="btn btn-sm px-3" href="{% if orden %}{% url 'pwa:detalle_orden' orden.id %}{% else %}{% url 'pwa:detalle' %}{% endif %}" style="background-color: #4b4f76; color: #fff;">Atrás: Detalles Faena</a>
+    <button type="submit" form="form-tecnico" class="btn btn-sm px-3 text-white" style="background-color: #4b4f76;" {% if not orden or faena.bloqueada %}disabled{% endif %}>Siguiente: Consumo de insumos</button>
 {% endblock %}

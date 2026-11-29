@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
+from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
 from django.views.generic import TemplateView
@@ -22,6 +23,8 @@ except ImportError:  # rama que todavía no tiene el modelo de kits
     KitHerramientas = None
 
 from apps.obras.models import Checklist, EvidenciaFotografica, FirmaDigital, OrdenTrabajo
+
+from .models import ActividadChecklist, FormularioTecnico, RespuestaChecklist
 
 
 # =====================================================================
@@ -215,15 +218,64 @@ def tipo_evidencia(evidencia):
     return ""
 
 
+VALORES_CHECKLIST = {
+    "conforme": "Conforme",
+    "no_conforme": "No conforme",
+    "no_aplica": "No aplica",
+}
+PREFIJO_VALOR_CHECKLIST = "Estado seleccionado: "
+
+
+def actividades_de_orden(orden):
+    """Actividades del checklist configuradas para el tipo de servicio de la orden."""
+    if orden is None:
+        return ActividadChecklist.objects.none()
+    return ActividadChecklist.objects.filter(
+        activa=True,
+        tipo_servicio__iexact=(orden.tipo_servicio or "").strip(),
+    ).order_by("orden", "id")
+
+
+def valor_respuesta(respuesta):
+    """'conforme', 'no_conforme' o 'no_aplica' de una RespuestaChecklist guardada."""
+    if respuesta is None:
+        return ""
+    observacion = respuesta.observacion or ""
+    if observacion.startswith(PREFIJO_VALOR_CHECKLIST):
+        valor = observacion[len(PREFIJO_VALOR_CHECKLIST):].strip()
+        if valor in VALORES_CHECKLIST:
+            return valor
+    return "conforme" if respuesta.completada else "no_conforme"
+
+
+def estado_formulario_tecnico(orden, formulario_tec):
+    """Resumen del checklist del Paso 1 para la verificación del cierre."""
+    respuestas = {r.actividad_id: valor_respuesta(r) for r in formulario_tec.respuestas.all()}
+    actividades = list(actividades_de_orden(orden))
+    faltan = [a for a in actividades if a.es_obligatoria and not respuestas.get(a.id)]
+    if formulario_tec.estado != "COMPLETADO" or faltan:
+        if faltan:
+            return {"ok": False, "texto": f"Incompleto: faltan {len(faltan)} ítems obligatorios"}
+        return {"ok": False, "texto": "Guardado como borrador"}
+    no_conformes = sum(1 for v in respuestas.values() if v == "no_conforme")
+    texto = f"Completado ({len(respuestas)} ítems"
+    texto += f" · {no_conformes} no conforme{'s' if no_conformes != 1 else ''})" if no_conformes else ")"
+    return {"ok": True, "texto": texto}
+
+
 def verificar_orden(orden):
     """Revisión previa al cierre: checklist, materiales, fotos y firma registrados en la base de datos."""
+    # Checklist del Paso 1 (FormularioTecnico); si no existe, se revisa el Checklist de obras
+    formulario_tec = FormularioTecnico.objects.filter(orden_trabajo=orden).first()
     checklist = (
         Checklist.objects.filter(orden=orden)
         .prefetch_related("detalles")
         .order_by("-id")
         .first()
     )
-    if checklist is None:
+    if formulario_tec is not None:
+        v_checklist = estado_formulario_tecnico(orden, formulario_tec)
+    elif checklist is None:
         v_checklist = {"ok": False, "texto": "Sin registrar"}
     else:
         detalles = list(checklist.detalles.all())
@@ -272,10 +324,164 @@ def verificar_orden(orden):
 # Vistas de las pantallas de la PWA
 # =====================================================================
 
+def instrucciones_de_orden(orden):
+    """Separa lo que guarda Nueva Obra en observacion_auditoria:
+    '[Urgencia] Contacto en planta: X | Tel: Y' en la primera línea y las instrucciones después."""
+    datos = {"urgencia": "", "contacto": "", "telefono": "", "texto": ""}
+    lineas = (orden.observacion_auditoria or "").strip().splitlines()
+    if lineas and lineas[0].startswith("[") and "Contacto en planta:" in lineas[0]:
+        cabecera = lineas.pop(0)
+        datos["urgencia"] = cabecera[1:cabecera.find("]")].strip()
+        contacto = cabecera.split("Contacto en planta:", 1)[1]
+        if "| Tel:" in contacto:
+            contacto, telefono = contacto.split("| Tel:", 1)
+            datos["telefono"] = telefono.strip()
+        datos["contacto"] = contacto.strip()
+    datos["texto"] = "\n".join(lineas).strip()
+    return datos
+
+
+def decimal_o_none(valor, maximo):
+    try:
+        numero = Decimal(str(valor)).quantize(Decimal("0.000001"))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return numero if abs(numero) <= maximo else None
+
+
+class DetalleFaena(OrdenPWAMixin, TemplateView):
+    """Detalle de la obra para el técnico (desde el itinerario) e inicio de la faena."""
+
+    template_name = "pwa/detalle_faena.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        if orden is not None:
+            kits = list(kits_de_orden(orden))
+            context["kits"] = kits
+            context["materiales_kit"] = (
+                [d for k in kits for d in k.detalles.select_related("material").all()]
+                if kits else []
+            )
+            context["instrucciones"] = instrucciones_de_orden(orden)
+            context["faena_iniciada"] = orden.estado != "programada" or bool(orden.fecha_inicio_faena)
+            context["faena_cerrada"] = bool(orden.fecha_cierre) or orden.estado == "pendiente_auditoria"
+        return context
+
+    def post(self, request, *args, **kwargs):
+        orden = obtener_orden_actual(request, orden_id=kwargs.get("orden_id"))
+        if orden is None:
+            return redirect("pwa:detalle")
+        if orden_bloqueada(orden):
+            return redirect("pwa:detalle_orden", orden_id=orden.pk)
+
+        campos = []
+        if orden.estado == "programada":
+            orden.estado = "en_proceso"
+            campos.append("estado")
+        if not orden.fecha_inicio_faena:
+            orden.fecha_inicio_faena = timezone.now()
+            campos.append("fecha_inicio_faena")
+            lat = decimal_o_none(request.POST.get("latitud"), 90)
+            lng = decimal_o_none(request.POST.get("longitud"), 180)
+            if lat is not None and lng is not None:
+                orden.latitud_inicio = lat
+                orden.longitud_inicio = lng
+                campos += ["latitud_inicio", "longitud_inicio"]
+        if campos:
+            orden.save(update_fields=campos)
+        return redirect("pwa:formulario_orden", orden_id=orden.pk)
+
+
 class Formulario(OrdenPWAMixin, TemplateView):
+    """Paso 1: checklist técnico por tipo de servicio (FormularioTecnico / RespuestaChecklist)."""
+
     template_name = "pwa/formulario_tecnico.html"
     paso_actual = 1
     detalle_paso = "checklist técnico y observaciones"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        formulario_tec = (
+            FormularioTecnico.objects.filter(orden_trabajo=orden).first() if orden else None
+        )
+        respuestas = {}
+        if formulario_tec:
+            respuestas = {r.actividad_id: r for r in formulario_tec.respuestas.all()}
+
+        enviados = kwargs.get("valores_enviados") or {}
+        items_checklist = []
+        for act in actividades_de_orden(orden):
+            items_checklist.append({
+                "actividad": act,
+                "estado_actual": enviados.get(act.id, valor_respuesta(respuestas.get(act.id))),
+            })
+
+        context["formulario_tec"] = formulario_tec
+        context["items_checklist"] = items_checklist
+        context["observaciones"] = kwargs.get(
+            "observaciones",
+            formulario_tec.observaciones_tecnicas if formulario_tec else "",
+        ) or ""
+        context["errores"] = kwargs.get("errores") or []
+        return context
+
+    def post(self, request, *args, **kwargs):
+        orden = obtener_orden_actual(request, orden_id=kwargs.get("orden_id"))
+        if orden is None:
+            return redirect("pwa:formulario")
+
+        actividades = list(actividades_de_orden(orden))
+        observaciones = request.POST.get("observaciones_tecnicas", "").strip()
+        valores = {
+            a.id: request.POST.get(f"actividad_{a.id}", "")
+            for a in actividades
+            if request.POST.get(f"actividad_{a.id}", "") in VALORES_CHECKLIST
+        }
+
+        errores = []
+        if orden_bloqueada(orden):
+            errores.append(motivo_bloqueo(orden))
+        faltan = [a for a in actividades if a.es_obligatoria and a.id not in valores]
+        if faltan:
+            errores.append(f"Faltan {len(faltan)} ítems obligatorios por responder.")
+        tecnico = request.user if request.user.is_authenticated else orden.tecnico
+        if tecnico is None:
+            errores.append("La orden no tiene técnico asignado.")
+
+        if errores:
+            return self.render_to_response(self.get_context_data(
+                orden_id=orden.pk,
+                errores=errores,
+                valores_enviados=valores,
+                observaciones=observaciones,
+            ))
+
+        with transaction.atomic():
+            formulario_tec, _ = FormularioTecnico.objects.update_or_create(
+                orden_trabajo=orden,
+                defaults={
+                    "tecnico": tecnico,
+                    "observaciones_tecnicas": observaciones,
+                    "estado": "COMPLETADO",
+                },
+            )
+            for act in actividades:
+                valor = valores.get(act.id)
+                if not valor:
+                    continue
+                RespuestaChecklist.objects.update_or_create(
+                    formulario=formulario_tec,
+                    actividad=act,
+                    defaults={
+                        "completada": valor == "conforme",
+                        "observacion": f"{PREFIJO_VALOR_CHECKLIST}{valor}",
+                    },
+                )
+
+        return redirect("pwa:insumos_orden", orden_id=orden.pk)
 
 
 class Insumos(OrdenPWAMixin, TemplateView):
