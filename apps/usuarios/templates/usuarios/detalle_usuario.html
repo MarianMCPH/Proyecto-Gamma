@@ -142,7 +142,7 @@
                         <option value="Administrador General" {% if rol_actual == "Administrador General" or rol_actual == "Administrador" %}selected{% endif %}>Administrador General</option>
                         <option value="Administrador Auditor" {% if rol_actual == "Administrador Auditor" %}selected{% endif %}>Administrador Auditor</option>
                         <option value="Administrador Gestor" {% if rol_actual == "Administrador Gestor" %}selected{% endif %}>Administrador Gestor</option>
-                        <option value="Tecnico" {% if rol_actual == "Tecnico" %}selected{% endif %}>Técnico</option>
+                        <option value="Técnico" {% if rol_actual == "Técnico" or rol_actual == "Tecnico" %}selected{% endif %}>Técnico</option>
                     </select>
                 </div>
 
