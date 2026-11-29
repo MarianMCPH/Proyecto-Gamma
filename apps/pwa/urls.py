@@ -1,5 +1,6 @@
 from django.urls import path
 from .views import (
+    DetalleFaena,
     Formulario,
     Insumos,
     Solicitudes,
@@ -15,6 +16,8 @@ from .views import (
 app_name = 'pwa'
 
 urlpatterns = [
+    path('detalle/', DetalleFaena.as_view(), name='detalle'),
+    path('orden/<int:orden_id>/detalle/', DetalleFaena.as_view(), name='detalle_orden'),
     path('', Formulario.as_view(), name='formulario'),
     path('orden/<int:orden_id>/formulario/', Formulario.as_view(), name='formulario_orden'),
     path('insumos/', Insumos.as_view(), name='insumos'),
