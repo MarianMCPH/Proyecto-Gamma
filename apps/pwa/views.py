@@ -1,462 +1,780 @@
-﻿import base64
+import base64
+import binascii
 import hashlib
 import io
-import uuid
+import json
 from decimal import Decimal, InvalidOperation
 
-from PIL import Image
-from django.contrib import messages
-from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
-from django.db import models, transaction
-from django.shortcuts import redirect, render
-from django.urls import reverse
+from django.db import IntegrityError, transaction
+from django.http import JsonResponse
+from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
 from django.views.generic import TemplateView
+from PIL import Image
 
 from apps.inventario.models import Material, MovimientoInventario
-from apps.obras.models import Checklist, DetalleChecklist, OrdenTrabajo
 
-User = get_user_model()
+try:
+    # Kits de materiales por tipo de servicio (módulo Kits de Herramientas de inventario)
+    from apps.inventario.models import KitHerramientas
+except ImportError:  # rama que todavía no tiene el modelo de kits
+    KitHerramientas = None
 
-ITEMS_PROTOCOLO_BASE = [
-    ("item_1", "Estado y Limpieza de Filtros de Aire"),
-    ("item_2", "PresiÃ³n de Gas Refrigerante"),
-    ("item_3", "Limpieza de SerpentÃ­n (Evaporador y Condensador)"),
+from apps.obras.models import Checklist, EvidenciaFotografica, FirmaDigital, OrdenTrabajo
+
+from .models import ActividadChecklist, FormularioTecnico, RespuestaChecklist
+
+
+# =====================================================================
+# Configuración y utilidades comunes de la PWA
+# =====================================================================
+
+CLAVE_SESION_ORDEN = "pwa_orden_actual"
+ESTADOS_BLOQUEADOS = {"aprobada", "facturada", "cancelada"}
+MAX_FOTO_KB = 500  # requisito: fotos bajo 500 KB (la PWA las comprime antes de enviar)
+PREFIJO_SOLICITUD = "Solicitud desde terreno"  # marca los MovimientoInventario que son solicitudes
+
+PASOS_FAENA = [
+    (1, "Formulario"),
+    (2, "Insumos"),
+    (3, "Evidencias"),
+    (4, "Firma"),
+    (5, "Sincronización"),
 ]
 
 
-def _obtener_orden_activa(request):
-    """Obtiene la OrdenTrabajo desde GET, POST, sesiÃ³n o la primera disponible."""
-    orden_id = request.GET.get("orden_id") or request.POST.get("orden_id")
-    if orden_id:
-        orden = OrdenTrabajo.objects.filter(pk=orden_id).select_related("cliente", "tecnico").first()
-        if orden:
-            request.session["pwa_orden_id"] = orden.pk
-            return orden
+def obtener_orden_actual(request, orden_id=None):
+    """Orden con la que trabaja el técnico en la PWA.
 
-    session_orden_id = request.session.get("pwa_orden_id")
-    if session_orden_id:
-        orden = OrdenTrabajo.objects.filter(pk=session_orden_id).select_related("cliente", "tecnico").first()
-        if orden:
-            return orden
+    1) orden_id explícito en URL o ?orden=<id> en query string (queda guardado en sesión)
+    2) la guardada en la sesión
+    3) si no hay ninguna, la orden más reciente programada o en proceso
+       (del técnico conectado, si hay login)
+    """
+    qs = OrdenTrabajo.objects.select_related("cliente", "tecnico")
+    candidato_id = orden_id or request.GET.get("orden") or request.session.get(CLAVE_SESION_ORDEN)
 
-    orden = (
-        OrdenTrabajo.objects.filter(estado__in=["en_proceso", "programada", "pendiente"])
-        .select_related("cliente", "tecnico")
-        .order_by("id")
-        .first()
-    ) or OrdenTrabajo.objects.select_related("cliente", "tecnico").order_by("id").first()
+    orden = None
+    if candidato_id:
+        try:
+            orden = qs.filter(pk=int(candidato_id)).first()
+        except (TypeError, ValueError):
+            orden = None
 
-    if orden:
-        request.session["pwa_orden_id"] = orden.pk
+    if orden is None:
+        candidatas = qs.filter(estado__in=["en_proceso", "programada"])
+        if request.user.is_authenticated:
+            propias = candidatas.filter(tecnico=request.user)
+            if propias.exists():
+                candidatas = propias
+        orden = candidatas.order_by("-id").first()
+
+    if orden is not None:
+        request.session[CLAVE_SESION_ORDEN] = orden.pk
     return orden
 
 
-def _resolver_usuario_operacion(request, orden=None):
-    """Asegura un User vÃ¡lido incluso si se prueba la PWA sin iniciar sesiÃ³n."""
-    if request.user.is_authenticated:
-        return request.user
-    if orden and orden.tecnico_id:
-        return orden.tecnico
-    return User.objects.first()
+def nombre_usuario(usuario):
+    if not usuario:
+        return "Sin asignar"
+    return usuario.get_full_name().strip() or usuario.username
 
 
-def _optimizar_imagen_cellar(archivo, prefijo="evidencia"):
-    """Comprime la imagen a JPEG (< 500 KB) y retorna un ContentFile con tamaÃ±o exacto."""
+def orden_cancelada(orden):
+    return (orden.estado or "").strip().lower() == "cancelada"
+
+
+def orden_bloqueada(orden):
+    return bool(orden.inmutable) or (orden.estado or "").strip().lower() in ESTADOS_BLOQUEADOS
+
+
+def motivo_bloqueo(orden):
+    """Texto para el técnico de por qué la orden ya no admite cambios ('' si no está bloqueada)."""
+    if orden_cancelada(orden):
+        razon = (getattr(orden, "razon_cancelacion", "") or "").strip()
+        return (
+            f"La obra #{orden.pk} fue cancelada"
+            + (f" (motivo: {razon})" if razon else "")
+            + " y no admite cambios."
+        )
+    if orden_bloqueada(orden):
+        return f"La orden #{orden.pk} ya fue aprobada por administración y no admite cambios."
+    return ""
+
+
+def datos_faena(orden):
+    """Datos mínimos de la orden que necesita el JS (se entregan con json_script)."""
+    if orden is None:
+        return None
+    return {
+        "id": orden.pk,
+        "tipo": orden.tipo_servicio or "",
+        "cliente": orden.cliente.razon_social if orden.cliente else "Sin cliente",
+        "tecnico": nombre_usuario(orden.tecnico),
+        "bloqueada": orden_bloqueada(orden),
+        "cancelada": orden_cancelada(orden),
+        "motivo_bloqueo": motivo_bloqueo(orden),
+    }
+
+
+class OrdenPWAMixin:
+    """Agrega la orden actual, sus datos y la etapa del servicio al contexto de las pantallas de la PWA."""
+
+    paso_actual = None
+    detalle_paso = ""
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = obtener_orden_actual(self.request, orden_id=kwargs.get("orden_id"))
+        context["orden"] = orden
+        context["faena"] = datos_faena(orden)
+        context["pasos"] = PASOS_FAENA
+        context["paso_actual"] = self.paso_actual
+        context["nombre_paso"] = dict(PASOS_FAENA).get(self.paso_actual, "")
+        context["detalle_paso"] = self.detalle_paso
+        return context
+
+
+def formato_cantidad(valor):
+    """Decimal('2.00') -> '2', Decimal('0.50') -> '0.5'."""
+    return f"{valor.normalize():f}" if valor is not None else "0"
+
+
+def estado_solicitud(valor):
+    """Mismo criterio que la bandeja de Bodega (inventario/views.py)."""
+    v = (valor or "pendiente").strip().lower()
+    if v in {"aprobada", "aprobadas", "despachada", "despachadas"}:
+        return "aprobada", "Aprobada"
+    if v in {"rechazada", "rechazadas"}:
+        return "rechazada", "Rechazada"
+    return "pendiente", "Pendiente"
+
+
+def solicitudes_de_orden(orden):
+    """Solicitudes hechas desde la PWA para una orden (MovimientoInventario marcados como solicitud)."""
+    if orden is None:
+        return []
+    filas = []
+    movimientos = (
+        MovimientoInventario.objects.select_related("material")
+        .filter(orden=orden, motivo__startswith=PREFIJO_SOLICITUD)
+        .order_by("-id")
+    )
+    for m in movimientos:
+        slug, label = estado_solicitud(m.estado_validacion)
+        filas.append({
+            "uuid_sync": m.uuid_sync or "",
+            "codigo": f"#SOL-{m.pk}",
+            "articulo": m.material.nombre,
+            "cantidad": f"{formato_cantidad(m.cantidad)} {m.material.unidad_medida}",
+            "estado": slug,
+            "estado_label": label,
+            "fecha": m.fecha,
+        })
+    return filas
+
+
+def kits_de_orden(orden):
+    """Kit(s) de la orden.
+    1) El kit asignado a la obra al crearla (OrdenTrabajo.kit), si existe.
+    2) Si no tiene uno, los kits activos de su tipo de servicio (sin importar mayúsculas).
+    """
+    if KitHerramientas is None:
+        return []
+    if orden is None:
+        return KitHerramientas.objects.none()
+    kit_id = getattr(orden, "kit_id", None)
+    if kit_id:
+        return KitHerramientas.objects.filter(pk=kit_id)
+    return KitHerramientas.objects.filter(
+        activo=True,
+        tipo_servicio__iexact=(orden.tipo_servicio or "").strip(),
+    )
+
+
+def materiales_del_kit(orden):
+    """Materiales que el técnico puede pedir o consumir en esta orden: los de su(s) kit(s)."""
+    kits = kits_de_orden(orden)
+    if not kits:
+        return Material.objects.none()
+    return Material.objects.filter(detalles_kit__kit__in=kits).distinct().order_by("nombre")
+
+
+def nombre_archivo(evidencia):
+    return (evidencia.url_imagen.name or "").rsplit("/", 1)[-1]
+
+
+def tipo_evidencia(evidencia):
+    """'antes', 'despues' o 'falla'. Usa el campo `tipo` si existe; si no (o está vacío), el nombre del archivo."""
+    tipo = getattr(evidencia, "tipo", "") or ""
+    if tipo:
+        return tipo
+    nombre = nombre_archivo(evidencia)
+    for t in ("antes", "despues", "falla"):
+        if nombre.startswith(f"{t}_"):
+            return t
+    return ""
+
+
+VALORES_CHECKLIST = {
+    "conforme": "Conforme",
+    "no_conforme": "No conforme",
+    "no_aplica": "No aplica",
+}
+PREFIJO_VALOR_CHECKLIST = "Estado seleccionado: "
+
+
+def actividades_de_orden(orden):
+    """Actividades del checklist configuradas para el tipo de servicio de la orden."""
+    if orden is None:
+        return ActividadChecklist.objects.none()
+    return ActividadChecklist.objects.filter(
+        activa=True,
+        tipo_servicio__iexact=(orden.tipo_servicio or "").strip(),
+    ).order_by("orden", "id")
+
+
+def valor_respuesta(respuesta):
+    """'conforme', 'no_conforme' o 'no_aplica' de una RespuestaChecklist guardada."""
+    if respuesta is None:
+        return ""
+    observacion = respuesta.observacion or ""
+    if observacion.startswith(PREFIJO_VALOR_CHECKLIST):
+        valor = observacion[len(PREFIJO_VALOR_CHECKLIST):].strip()
+        if valor in VALORES_CHECKLIST:
+            return valor
+    return "conforme" if respuesta.completada else "no_conforme"
+
+
+def estado_formulario_tecnico(orden, formulario_tec):
+    """Resumen del checklist del Paso 1 para la verificación del cierre."""
+    respuestas = {r.actividad_id: valor_respuesta(r) for r in formulario_tec.respuestas.all()}
+    actividades = list(actividades_de_orden(orden))
+    faltan = [a for a in actividades if a.es_obligatoria and not respuestas.get(a.id)]
+    if formulario_tec.estado != "COMPLETADO" or faltan:
+        if faltan:
+            return {"ok": False, "texto": f"Incompleto: faltan {len(faltan)} ítems obligatorios"}
+        return {"ok": False, "texto": "Guardado como borrador"}
+    no_conformes = sum(1 for v in respuestas.values() if v == "no_conforme")
+    texto = f"Completado ({len(respuestas)} ítems"
+    texto += f" · {no_conformes} no conforme{'s' if no_conformes != 1 else ''})" if no_conformes else ")"
+    return {"ok": True, "texto": texto}
+
+
+def verificar_orden(orden):
+    """Revisión previa al cierre: checklist, materiales, fotos y firma registrados en la base de datos."""
+    # Checklist del Paso 1 (FormularioTecnico); si no existe, se revisa el Checklist de obras
+    formulario_tec = FormularioTecnico.objects.filter(orden_trabajo=orden).first()
+    checklist = (
+        Checklist.objects.filter(orden=orden)
+        .prefetch_related("detalles")
+        .order_by("-id")
+        .first()
+    )
+    if formulario_tec is not None:
+        v_checklist = estado_formulario_tecnico(orden, formulario_tec)
+    elif checklist is None:
+        v_checklist = {"ok": False, "texto": "Sin registrar"}
+    else:
+        detalles = list(checklist.detalles.all())
+        faltan = [d for d in detalles if d.obligatorio and not (d.resultado or "").strip()]
+        if faltan:
+            v_checklist = {"ok": False, "texto": f"Incompleto: faltan {len(faltan)} ítems obligatorios"}
+        else:
+            v_checklist = {"ok": True, "texto": f"Completado ({len(detalles)} ítems)"}
+
+    materiales = (
+        MovimientoInventario.objects.filter(orden=orden)
+        .exclude(motivo__startswith=PREFIJO_SOLICITUD)
+        .exclude(estado_validacion__iexact="rechazada")
+        .count()
+    )
+    v_materiales = (
+        {"ok": True, "texto": f"{materiales} registro(s) de consumo"}
+        if materiales
+        else {"ok": False, "texto": "Sin registrar"}
+    )
+
+    tipos = [tipo_evidencia(e) for e in EvidenciaFotografica.objects.filter(orden=orden)]
+    antes = tipos.count("antes")
+    despues = tipos.count("despues")
+    v_fotos = {
+        "ok": bool(antes and despues),
+        "texto": f"{antes} antes · {despues} después" if (antes or despues) else "Sin fotos adjuntas",
+    }
+
+    firma = FirmaDigital.objects.filter(orden=orden).first()
+    v_firma = (
+        {"ok": True, "texto": f"Registrada: {firma.nombre_firmante}"}
+        if firma
+        else {"ok": False, "texto": "Sin firma del mandante"}
+    )
+
+    return firma, [
+        {"nombre": "Checklist técnico", **v_checklist},
+        {"nombre": "Materiales utilizados", **v_materiales},
+        {"nombre": "Fotografías (antes y después)", **v_fotos},
+        {"nombre": "Firma del mandante", **v_firma},
+    ]
+
+
+# =====================================================================
+# Vistas de las pantallas de la PWA
+# =====================================================================
+
+def instrucciones_de_orden(orden):
+    """Separa lo que guarda Nueva Obra en observacion_auditoria:
+    '[Urgencia] Contacto en planta: X | Tel: Y' en la primera línea y las instrucciones después."""
+    datos = {"urgencia": "", "contacto": "", "telefono": "", "texto": ""}
+    lineas = (orden.observacion_auditoria or "").strip().splitlines()
+    if lineas and lineas[0].startswith("[") and "Contacto en planta:" in lineas[0]:
+        cabecera = lineas.pop(0)
+        datos["urgencia"] = cabecera[1:cabecera.find("]")].strip()
+        contacto = cabecera.split("Contacto en planta:", 1)[1]
+        if "| Tel:" in contacto:
+            contacto, telefono = contacto.split("| Tel:", 1)
+            datos["telefono"] = telefono.strip()
+        datos["contacto"] = contacto.strip()
+    datos["texto"] = "\n".join(lineas).strip()
+    return datos
+
+
+def decimal_o_none(valor, maximo):
     try:
-        img = Image.open(archivo)
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
+        numero = Decimal(str(valor)).quantize(Decimal("0.000001"))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return numero if abs(numero) <= maximo else None
 
-        img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
 
-        buffer = io.BytesIO()
-        calidad = 82
-        img.save(buffer, format="JPEG", quality=calidad, optimize=True)
+class DetalleFaena(OrdenPWAMixin, TemplateView):
+    """Detalle de la obra para el técnico (desde el itinerario) e inicio de la faena."""
 
-        while buffer.tell() > 480 * 1024 and calidad > 45:
-            buffer.seek(0)
-            buffer.truncate()
-            calidad -= 10
-            img.save(buffer, format="JPEG", quality=calidad, optimize=True)
-
-        contenido = buffer.getvalue()
-        peso_kb = max(1, round(len(contenido) / 1024))
-        nombre_final = f"{prefijo}_{uuid.uuid4().hex[:10]}.jpg"
-        return ContentFile(contenido, name=nombre_final), peso_kb
-    except Exception:
-        archivo.seek(0)
-        contenido = archivo.read()
-        peso_kb = max(1, round(len(contenido) / 1024))
-        return ContentFile(contenido, name=archivo.name), peso_kb
-
-
-class PWABaseView(TemplateView):
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["orden"] = _obtener_orden_activa(self.request)
-        return context
-
-
-class Formulario(View):
-    template_name = "pwa/formulario_tecnico.html"
-
-    def _build_context(self, request, orden):
-        checklist = orden.checklists.order_by("-id").first() if orden else None
-        respuestas_guardadas = (
-            {d.item: d.resultado for d in checklist.detalles.all()} if checklist else {}
-        )
-
-        items_formulario = [
-            {
-                "name": field_name,
-                "label": label,
-                "valor": respuestas_guardadas.get(label, ""),
-            }
-            for field_name, label in ITEMS_PROTOCOLO_BASE
-        ]
-
-        return {
-            "orden": orden,
-            "checklist": checklist,
-            "items_formulario": items_formulario,
-            "observaciones": checklist.observaciones if checklist and checklist.observaciones else "",
-        }
-
-    def get(self, request):
-        orden = _obtener_orden_activa(request)
-        return render(request, self.template_name, self._build_context(request, orden))
-
-    def post(self, request):
-        orden = _obtener_orden_activa(request)
-        if not orden:
-            messages.error(request, "No existe una Orden de Trabajo activa en la base de datos.")
-            return render(request, self.template_name, self._build_context(request, None))
-
-        respuestas = []
-        for field_name, label in ITEMS_PROTOCOLO_BASE:
-            valor = (request.POST.get(field_name) or "").strip()
-            if not valor:
-                messages.error(request, f"Debe completar el Ã­tem: {label}.")
-                return render(request, self.template_name, self._build_context(request, orden))
-            respuestas.append((label, valor))
-
-        observaciones = (request.POST.get("observaciones_tecnicas") or "").strip()
-
-        with transaction.atomic():
-            if orden.estado in ("programada", "pendiente"):
-                orden.estado = "en_proceso"
-                fields_to_update = ["estado"]
-                if hasattr(orden, "fecha_inicio_faena") and not orden.fecha_inicio_faena:
-                    orden.fecha_inicio_faena = timezone.now()
-                    fields_to_update.append("fecha_inicio_faena")
-                orden.save(update_fields=fields_to_update)
-
-            checklist = orden.checklists.order_by("-id").first()
-            if checklist:
-                checklist.categoria_faena = orden.tipo_servicio
-                checklist.fecha_ejecucion = timezone.now()
-                checklist.observaciones = observaciones
-                checklist.save(update_fields=["categoria_faena", "fecha_ejecucion", "observaciones"])
-            else:
-                checklist = Checklist.objects.create(
-                    orden=orden,
-                    uuid_sync=str(uuid.uuid4()),
-                    categoria_faena=orden.tipo_servicio,
-                    fecha_ejecucion=timezone.now(),
-                    observaciones=observaciones,
-                )
-
-            for label, valor in respuestas:
-                DetalleChecklist.objects.update_or_create(
-                    checklist=checklist,
-                    item=label,
-                    defaults={"resultado": valor, "obligatorio": True},
-                )
-
-        url_insumos = f"{reverse('pwa:insumos')}?orden_id={orden.pk}"
-        return redirect(url_insumos)
-
-
-class Insumos(View):
-    template_name = "pwa/consumo_insumos.html"
-
-    def _build_context(self, orden):
-        materiales = Material.objects.all().order_by("nombre")
-        consumos_previos = (
-            MovimientoInventario.objects.filter(orden=orden, tipo_mov="consumo")
-            .select_related("material")
-            .order_by("-fecha")
-            if orden
-            else []
-        )
-        return {
-            "orden": orden,
-            "materiales": materiales,
-            "consumos_previos": consumos_previos,
-        }
-
-    def get(self, request):
-        orden = _obtener_orden_activa(request)
-        return render(request, self.template_name, self._build_context(orden))
-
-    def post(self, request):
-        orden = _obtener_orden_activa(request)
-        if not orden:
-            messages.error(request, "No existe una Orden de Trabajo activa para rebajar insumos.")
-            return render(request, self.template_name, self._build_context(None))
-
-        usuario = _resolver_usuario_operacion(request, orden)
-        if not usuario:
-            messages.error(request, "No existe un usuario tÃ©cnico registrado para asociar el movimiento.")
-            return render(request, self.template_name, self._build_context(orden))
-
-        articulos_ids = request.POST.getlist("articulo[]")
-        cantidades_raw = request.POST.getlist("cantidad[]")
-
-        consumos_agrupados = {}
-        for art_id, cant_str in zip(articulos_ids, cantidades_raw):
-            if not art_id or not cant_str:
-                continue
-            try:
-                mat_pk = int(art_id)
-                cantidad = Decimal(str(cant_str))
-                if cantidad <= 0:
-                    raise InvalidOperation
-            except (ValueError, InvalidOperation):
-                messages.error(request, "Cantidad o material invÃ¡lido en el formulario.")
-                return render(request, self.template_name, self._build_context(orden))
-
-            consumos_agrupados[mat_pk] = consumos_agrupados.get(mat_pk, Decimal("0")) + cantidad
-
-        if not consumos_agrupados:
-            messages.error(request, "Seleccione al menos un material y su cantidad.")
-            return render(request, self.template_name, self._build_context(orden))
-
-        try:
-            with transaction.atomic():
-                for mat_pk, cantidad_total in consumos_agrupados.items():
-                    material = Material.objects.select_for_update().get(pk=mat_pk)
-                    if material.stock_actual < cantidad_total:
-                        raise ValueError(
-                            f"Stock insuficiente para {material.nombre} "
-                            f"(disponible: {material.stock_actual} {material.unidad_medida})."
-                        )
-
-                    material.stock_actual -= cantidad_total
-                    material.save(update_fields=["stock_actual"])
-
-                    MovimientoInventario.objects.create(
-                        material=material,
-                        orden=orden,
-                        usuario=usuario,
-                        uuid_sync=str(uuid.uuid4()),
-                        tipo_mov="consumo",
-                        cantidad=cantidad_total,
-                        motivo=f"Consumo en faena OT #{orden.pk}",
-                        estado_validacion="aprobado",
-                    )
-        except Material.DoesNotExist:
-            messages.error(request, "Uno de los materiales seleccionados ya no existe.")
-            return render(request, self.template_name, self._build_context(orden))
-        except ValueError as exc:
-            messages.error(request, str(exc))
-            return render(request, self.template_name, self._build_context(orden))
-
-        url_evidencias = f"{reverse('pwa:evidencias')}?orden_id={orden.pk}"
-        return redirect(url_evidencias)
-
-
-class Solicitudes(PWABaseView):
-    template_name = "pwa/solicitudes_insumos.html"
-
-
-class Evidencias(View):
-    template_name = "pwa/evidencia_fotografica.html"
-
-    def _build_context(self, orden):
-        evidencias_previas = orden.evidencias.all().order_by("id") if orden else []
-        return {
-            "orden": orden,
-            "evidencias_previas": evidencias_previas,
-        }
-
-    def get(self, request):
-        orden = _obtener_orden_activa(request)
-        return render(request, self.template_name, self._build_context(orden))
-
-    def post(self, request):
-        orden = _obtener_orden_activa(request)
-        if not orden:
-            messages.error(request, "No existe una Orden de Trabajo activa para adjuntar evidencias.")
-            return render(request, self.template_name, self._build_context(None))
-
-        foto_antes = request.FILES.get("foto_antes")
-        foto_despues = request.FILES.get("foto_despues")
-
-        if not foto_antes or not foto_despues:
-            messages.error(request, "Debe adjuntar tanto la Foto Antes como la Foto DespuÃ©s.")
-            return render(request, self.template_name, self._build_context(orden))
-
-        observacion = (request.POST.get("observacion") or request.POST.get("observaciones") or "").strip()
-        usuario = _resolver_usuario_operacion(request, orden)
-
-        lote_fotos = [("antes", foto_antes), ("despues", foto_despues)]
-        for key in request.FILES:
-            if key not in ("foto_antes", "foto_despues"):
-                for extra in request.FILES.getlist(key):
-                    if extra:
-                        lote_fotos.append(("adicional", extra))
-
-        EvidenciaModel = OrdenTrabajo._meta.get_field("evidencias").related_model
-        campos_modelo = {f.name for f in EvidenciaModel._meta.concrete_fields}
-
-        try:
-            with transaction.atomic():
-                for tipo_foto, archivo in lote_fotos:
-                    archivo_opt, peso_kb = _optimizar_imagen_cellar(archivo, prefijo=tipo_foto)
-
-                    kwargs = {"orden": orden}
-                    if "url_imagen" in campos_modelo:
-                        kwargs["url_imagen"] = archivo_opt
-                    if "peso_kb" in campos_modelo:
-                        kwargs["peso_kb"] = peso_kb
-                    if "uuid_sync" in campos_modelo:
-                        kwargs["uuid_sync"] = str(uuid.uuid4())
-                    if "tipo" in campos_modelo:
-                        kwargs["tipo"] = tipo_foto
-                    elif "etapa" in campos_modelo:
-                        kwargs["etapa"] = tipo_foto
-                    elif "categoria" in campos_modelo:
-                        kwargs["categoria"] = tipo_foto
-                    if "observacion" in campos_modelo:
-                        kwargs["observacion"] = observacion
-                    elif "observaciones" in campos_modelo:
-                        kwargs["observaciones"] = observacion
-                    elif "descripcion" in campos_modelo:
-                        kwargs["descripcion"] = observacion
-                    if "subido_por" in campos_modelo and usuario:
-                        kwargs["subido_por"] = usuario
-                    elif "usuario" in campos_modelo and usuario:
-                        kwargs["usuario"] = usuario
-
-                    EvidenciaModel.objects.create(**kwargs)
-        except Exception as exc:
-            messages.error(request, f"Error al subir evidencias a Clever Cloud Cellar: {exc}")
-            return render(request, self.template_name, self._build_context(orden))
-
-        url_firma = f"{reverse('pwa:firma')}?orden_id={orden.pk}"
-        return redirect(url_firma)
-
-
-class FirmaMandante(View):
-    template_name = "pwa/firma_mandante.html"
-
-    def get(self, request):
-        orden = _obtener_orden_activa(request)
-        return render(request, self.template_name, {"orden": orden})
-
-    def post(self, request):
-        orden = _obtener_orden_activa(request)
-        if not orden:
-            messages.error(request, "No existe una Orden de Trabajo activa para firmar.")
-            return render(request, self.template_name, {"orden": None})
-
-        rut_mandante = (request.POST.get("rut_mandante") or "").strip()
-        nombre_completo = (request.POST.get("nombre_completo") or "").strip()
-        cargo_planta = (request.POST.get("cargo_planta") or "").strip()
-        firma_base64 = (request.POST.get("firma_base64") or "").strip()
-
-        if not rut_mandante or not nombre_completo or not cargo_planta or not firma_base64:
-            messages.error(request, "Complete los datos del receptor y dibuje la firma en el lienzo.")
-            return render(request, self.template_name, {"orden": orden})
-
-        try:
-            imgstr = firma_base64.split(";base64,", 1)[1] if ";base64," in firma_base64 else firma_base64
-            firma_bytes = base64.b64decode(imgstr)
-            hash_integridad = hashlib.sha256(firma_bytes).hexdigest()
-        except Exception:
-            messages.error(request, "No se pudo procesar el trazo de la firma digital.")
-            return render(request, self.template_name, {"orden": orden})
-
-        FirmaModel = OrdenTrabajo._meta.get_field("firma_digital").related_model
-        campos_firma = {f.name: f for f in FirmaModel._meta.concrete_fields}
-        archivo_firma = ContentFile(firma_bytes, name=f"firma_ot_{orden.pk}_{uuid.uuid4().hex[:8]}.png")
-
-        defaults = {}
-        if "nombre_firmante" in campos_firma:
-            defaults["nombre_firmante"] = nombre_completo
-        if "hash_integridad" in campos_firma:
-            defaults["hash_integridad"] = hash_integridad
-        if "uuid_sync" in campos_firma:
-            defaults["uuid_sync"] = str(uuid.uuid4())
-
-        for campo_rut in ("rut_firmante", "rut_mandante", "rut"):
-            if campo_rut in campos_firma:
-                defaults[campo_rut] = rut_mandante
-                break
-
-        for campo_cargo in ("cargo_firmante", "cargo_planta", "cargo"):
-            if campo_cargo in campos_firma:
-                defaults[campo_cargo] = cargo_planta
-                break
-
-        for campo_b64 in ("firma_base64", "trazo_base64"):
-            if campo_b64 in campos_firma:
-                defaults[campo_b64] = firma_base64
-                break
-
-        for nombre_campo, field_obj in campos_firma.items():
-            if isinstance(field_obj, models.FileField):
-                defaults[nombre_campo] = archivo_firma
-                break
-
-        for campo_fecha in ("fecha_firma", "fecha_creacion"):
-            if campo_fecha in campos_firma and not getattr(campos_firma[campo_fecha], "auto_now_add", False):
-                defaults[campo_fecha] = timezone.now()
-                break
-
-        with transaction.atomic():
-            FirmaModel.objects.update_or_create(orden=orden, defaults=defaults)
-
-            orden.estado = "pendiente_auditoria"
-            orden.inmutable = True
-            fields_to_update = ["estado", "inmutable"]
-            if hasattr(orden, "fecha_fin_faena"):
-                orden.fecha_fin_faena = timezone.now()
-                fields_to_update.append("fecha_fin_faena")
-            orden.save(update_fields=fields_to_update)
-
-        url_sync = f"{reverse('pwa:sincronizacion')}?orden_id={orden.pk}"
-        return redirect(url_sync)
-
-
-class SincronizacionFinal(PWABaseView):
-    template_name = "pwa/sincronizacion_faena.html"
+    template_name = "pwa/detalle_faena.html"
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        orden = context.get("orden")
-        firma = getattr(orden, "firma_digital", None) if orden else None
-        rut_receptor = ""
-        if firma:
-            rut_receptor = (
-                getattr(firma, "rut_firmante", "")
-                or getattr(firma, "rut_mandante", "")
-                or getattr(firma, "rut", "")
+        orden = context["orden"]
+        if orden is not None:
+            kits = list(kits_de_orden(orden))
+            context["kits"] = kits
+            context["materiales_kit"] = (
+                [d for k in kits for d in k.detalles.select_related("material").all()]
+                if kits else []
             )
-
-        context["firma"] = firma
-        context["rut_receptor"] = rut_receptor
-        context["total_insumos"] = (
-            MovimientoInventario.objects.filter(orden=orden, tipo_mov="consumo").count() if orden else 0
-        )
-        context["total_evidencias"] = orden.evidencias.count() if orden else 0
-        context["fecha_finalizacion"] = (
-            getattr(orden, "fecha_fin_faena", None)
-            or getattr(firma, "fecha_firma", None)
-            or timezone.now()
-        )
+            context["instrucciones"] = instrucciones_de_orden(orden)
+            context["faena_iniciada"] = orden.estado != "programada" or bool(orden.fecha_inicio_faena)
+            context["faena_cerrada"] = bool(orden.fecha_cierre) or orden.estado == "pendiente_auditoria"
         return context
+
+    def post(self, request, *args, **kwargs):
+        orden = obtener_orden_actual(request, orden_id=kwargs.get("orden_id"))
+        if orden is None:
+            return redirect("pwa:detalle")
+        if orden_bloqueada(orden):
+            return redirect("pwa:detalle_orden", orden_id=orden.pk)
+
+        campos = []
+        if orden.estado == "programada":
+            orden.estado = "en_proceso"
+            campos.append("estado")
+        if not orden.fecha_inicio_faena:
+            orden.fecha_inicio_faena = timezone.now()
+            campos.append("fecha_inicio_faena")
+            lat = decimal_o_none(request.POST.get("latitud"), 90)
+            lng = decimal_o_none(request.POST.get("longitud"), 180)
+            if lat is not None and lng is not None:
+                orden.latitud_inicio = lat
+                orden.longitud_inicio = lng
+                campos += ["latitud_inicio", "longitud_inicio"]
+        if campos:
+            orden.save(update_fields=campos)
+        return redirect("pwa:formulario_orden", orden_id=orden.pk)
+
+
+class Formulario(OrdenPWAMixin, TemplateView):
+    """Paso 1: checklist técnico por tipo de servicio (FormularioTecnico / RespuestaChecklist)."""
+
+    template_name = "pwa/formulario_tecnico.html"
+    paso_actual = 1
+    detalle_paso = "checklist técnico y observaciones"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        formulario_tec = (
+            FormularioTecnico.objects.filter(orden_trabajo=orden).first() if orden else None
+        )
+        respuestas = {}
+        if formulario_tec:
+            respuestas = {r.actividad_id: r for r in formulario_tec.respuestas.all()}
+
+        enviados = kwargs.get("valores_enviados") or {}
+        items_checklist = []
+        for act in actividades_de_orden(orden):
+            items_checklist.append({
+                "actividad": act,
+                "estado_actual": enviados.get(act.id, valor_respuesta(respuestas.get(act.id))),
+            })
+
+        context["formulario_tec"] = formulario_tec
+        context["items_checklist"] = items_checklist
+        context["observaciones"] = kwargs.get(
+            "observaciones",
+            formulario_tec.observaciones_tecnicas if formulario_tec else "",
+        ) or ""
+        context["errores"] = kwargs.get("errores") or []
+        return context
+
+    def post(self, request, *args, **kwargs):
+        orden = obtener_orden_actual(request, orden_id=kwargs.get("orden_id"))
+        if orden is None:
+            return redirect("pwa:formulario")
+
+        actividades = list(actividades_de_orden(orden))
+        observaciones = request.POST.get("observaciones_tecnicas", "").strip()
+        valores = {
+            a.id: request.POST.get(f"actividad_{a.id}", "")
+            for a in actividades
+            if request.POST.get(f"actividad_{a.id}", "") in VALORES_CHECKLIST
+        }
+
+        errores = []
+        if orden_bloqueada(orden):
+            errores.append(motivo_bloqueo(orden))
+        faltan = [a for a in actividades if a.es_obligatoria and a.id not in valores]
+        if faltan:
+            errores.append(f"Faltan {len(faltan)} ítems obligatorios por responder.")
+        tecnico = request.user if request.user.is_authenticated else orden.tecnico
+        if tecnico is None:
+            errores.append("La orden no tiene técnico asignado.")
+
+        if errores:
+            return self.render_to_response(self.get_context_data(
+                orden_id=orden.pk,
+                errores=errores,
+                valores_enviados=valores,
+                observaciones=observaciones,
+            ))
+
+        with transaction.atomic():
+            formulario_tec, _ = FormularioTecnico.objects.update_or_create(
+                orden_trabajo=orden,
+                defaults={
+                    "tecnico": tecnico,
+                    "observaciones_tecnicas": observaciones,
+                    "estado": "COMPLETADO",
+                },
+            )
+            for act in actividades:
+                valor = valores.get(act.id)
+                if not valor:
+                    continue
+                RespuestaChecklist.objects.update_or_create(
+                    formulario=formulario_tec,
+                    actividad=act,
+                    defaults={
+                        "completada": valor == "conforme",
+                        "observacion": f"{PREFIJO_VALOR_CHECKLIST}{valor}",
+                    },
+                )
+
+        return redirect("pwa:insumos_orden", orden_id=orden.pk)
+
+
+class Insumos(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/consumo_insumos.html"
+    paso_actual = 2
+    detalle_paso = "consumo de materiales"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        context["kits_disponibles"] = KitHerramientas is not None
+        context["kits"] = list(kits_de_orden(orden))
+        context["materiales"] = materiales_del_kit(orden)
+        return context
+
+
+class Solicitudes(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/solicitudes_insumos.html"
+    paso_actual = 2
+    detalle_paso = "solicitud de piezas o insumos"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        context["kits_disponibles"] = KitHerramientas is not None
+        context["kits"] = list(kits_de_orden(orden))
+        context["materiales"] = materiales_del_kit(orden)
+        context["mis_solicitudes"] = solicitudes_de_orden(orden)
+        return context
+
+
+class Evidencias(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/evidencia_fotografica.html"
+    paso_actual = 3
+    detalle_paso = "evidencias fotográficas de faena"
+
+
+class FirmaMandante(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/firma_mandante.html"
+    paso_actual = 4
+    detalle_paso = "conformidad y firma del mandante"
+
+
+class SincronizacionFinal(OrdenPWAMixin, TemplateView):
+    template_name = "pwa/sincronizacion_faena.html"
+    paso_actual = 5
+    detalle_paso = "verificación y cierre de faena"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        orden = context["orden"]
+        firma, verificacion = verificar_orden(orden) if orden else (None, [])
+        context["firma"] = firma
+        context["verificacion"] = verificacion
+        context["cierre_registrado"] = bool(firma and orden and orden.fecha_cierre)
+        context["estado_orden"] = orden.get_estado_display() if orden else ""
+        return context
+
+
+# =====================================================================
+# API para la cola de sincronización (static/js/faena_store.js)
+# =====================================================================
+
+class ErrorEnvio(Exception):
+    def __init__(self, mensaje, status=400):
+        super().__init__(mensaje)
+        self.mensaje = mensaje
+        self.status = status
+
+
+def leer_json(request):
+    try:
+        return json.loads(request.body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        raise ErrorEnvio("El envío no tiene un formato JSON válido.")
+
+
+def orden_para_envio(payload):
+    try:
+        orden = OrdenTrabajo.objects.select_related("tecnico").get(pk=int(payload.get("orden")))
+    except (TypeError, ValueError, OrdenTrabajo.DoesNotExist):
+        raise ErrorEnvio("La orden de trabajo no existe.", status=404)
+    if orden_bloqueada(orden):
+        raise ErrorEnvio(motivo_bloqueo(orden), status=409)
+    return orden
+
+
+def uuid_valido(valor):
+    valor = (valor or "").strip()
+    if not valor or len(valor) > 64:
+        raise ErrorEnvio("Falta el identificador de sincronización (uuid_sync).")
+    return valor
+
+
+def imagen_desde_data_url(data_url, nombre):
+    """Convierte 'data:image/jpeg;base64,...' en un archivo para ImageField, validando que sea imagen."""
+    if not isinstance(data_url, str) or "," not in data_url:
+        raise ErrorEnvio("Una de las fotos no tiene un formato válido.")
+    cabecera, datos = data_url.split(",", 1)
+    if not cabecera.startswith("data:image/"):
+        raise ErrorEnvio("Uno de los archivos no es una imagen.")
+    try:
+        contenido = base64.b64decode(datos, validate=True)
+    except (binascii.Error, ValueError):
+        raise ErrorEnvio("Una de las fotos llegó dañada.")
+    peso_kb = round(len(contenido) / 1024)
+    if peso_kb > MAX_FOTO_KB:
+        raise ErrorEnvio(f"Una foto pesa {peso_kb} KB; el máximo es {MAX_FOTO_KB} KB.")
+    try:
+        Image.open(io.BytesIO(contenido)).verify()
+    except Exception:
+        raise ErrorEnvio("Uno de los archivos no es una imagen válida.")
+    return ContentFile(contenido, name=nombre), peso_kb
+
+
+class EnvioPWAView(View):
+    """Base: lee el JSON, ejecuta procesar() en una transacción y responde siempre JSON."""
+
+    def post(self, request, *args, **kwargs):
+        try:
+            payload = leer_json(request)
+            with transaction.atomic():
+                datos = self.procesar(request, payload)
+            return JsonResponse({"ok": True, **(datos or {})})
+        except ErrorEnvio as e:
+            return JsonResponse({"ok": False, "error": e.mensaje}, status=e.status)
+        except IntegrityError:
+            return JsonResponse({"ok": True, "duplicado": True})
+
+    def procesar(self, request, payload):
+        raise NotImplementedError
+
+
+class ApiSolicitud(EnvioPWAView):
+    """Solicitud desde terreno de un material del kit del servicio -> MovimientoInventario pendiente."""
+
+    def procesar(self, request, payload):
+        uuid_sync = uuid_valido(payload.get("uuid_sync"))
+        existente = MovimientoInventario.objects.filter(uuid_sync=uuid_sync).first()
+        if existente:
+            return {"id": existente.pk, "duplicado": True}
+
+        orden = orden_para_envio(payload)
+        try:
+            cantidad = Decimal(str(payload.get("cantidad")))
+        except (InvalidOperation, TypeError):
+            raise ErrorEnvio("La cantidad no es válida.")
+        if cantidad <= 0:
+            raise ErrorEnvio("La cantidad debe ser mayor a 0.")
+        justificacion = (payload.get("justificacion") or "").strip()
+        if not justificacion:
+            raise ErrorEnvio("Falta la justificación de la solicitud.")
+        fotos = payload.get("fotos") or []
+        if len(fotos) > 2:
+            raise ErrorEnvio("Se permiten hasta 2 fotos por solicitud.")
+
+        try:
+            material = Material.objects.get(pk=int(payload.get("material")))
+        except (TypeError, ValueError, Material.DoesNotExist):
+            raise ErrorEnvio("El artículo solicitado no existe en el catálogo.")
+        if not materiales_del_kit(orden).filter(pk=material.pk).exists():
+            raise ErrorEnvio(f"«{material.nombre}» no pertenece al kit del servicio «{orden.tipo_servicio}».")
+
+        usuario = request.user if request.user.is_authenticated else orden.tecnico
+        if usuario is None:
+            raise ErrorEnvio("La orden no tiene técnico asignado.")
+        registro = MovimientoInventario.objects.create(
+            material=material,
+            orden=orden,
+            usuario=usuario,
+            uuid_sync=uuid_sync,
+            tipo_mov="consumo",
+            cantidad=cantidad,
+            motivo=f"{PREFIJO_SOLICITUD}: {justificacion}"[:255],
+            estado_validacion="pendiente",
+        )
+        codigo = f"SOL-{registro.pk}"
+
+        for i, foto in enumerate(fotos, start=1):
+            archivo, peso_kb = imagen_desde_data_url(
+                foto.get("dataUrl") if isinstance(foto, dict) else foto,
+                f"falla_{codigo}_{i}.jpg",
+            )
+            datos_foto = {
+                "orden": orden,
+                "uuid_sync": f"{uuid_sync[:58]}-f{i}",
+                "url_imagen": archivo,
+                "peso_kb": peso_kb,
+            }
+            if "tipo" in {f.name for f in EvidenciaFotografica._meta.get_fields()}:
+                datos_foto["tipo"] = "falla"
+            EvidenciaFotografica.objects.create(**datos_foto)
+        return {"id": registro.pk, "codigo": f"#{codigo}"}
+
+
+class ApiCancelarSolicitud(EnvioPWAView):
+    """Cancela una solicitud pendiente antes de ser revisada por Bodega."""
+
+    def procesar(self, request, payload):
+        uuid_sync = uuid_valido(payload.get("uuid_sync"))
+        registro = MovimientoInventario.objects.filter(
+            uuid_sync=uuid_sync, motivo__startswith=PREFIJO_SOLICITUD
+        ).first()
+        if registro is None:
+            return {"cancelada": True, "ya_no_existia": True}
+        slug, label = estado_solicitud(registro.estado_validacion)
+        if slug != "pendiente":
+            raise ErrorEnvio(
+                f"La solicitud ya fue {label.lower()} por Bodega y no se puede cancelar.",
+                status=409,
+            )
+        if registro.orden and orden_bloqueada(registro.orden):
+            raise ErrorEnvio(motivo_bloqueo(registro.orden), status=409)
+        for ev in EvidenciaFotografica.objects.filter(uuid_sync__startswith=f"{uuid_sync[:58]}-f"):
+            ev.url_imagen.delete(save=False)
+            ev.delete()
+        registro.delete()
+        return {"cancelada": True}
+
+
+class ApiEvidencia(EnvioPWAView):
+    """Una foto (antes o después) de un bloque de evidencias -> EvidenciaFotografica."""
+
+    def procesar(self, request, payload):
+        uuid_sync = uuid_valido(payload.get("uuid_sync"))
+        existente = EvidenciaFotografica.objects.filter(uuid_sync=uuid_sync).first()
+        if existente:
+            return {"id": existente.pk, "duplicado": True}
+
+        orden = orden_para_envio(payload)
+        tipo = payload.get("tipo")
+        if tipo not in {"antes", "despues"}:
+            raise ErrorEnvio("Tipo de foto no válido (antes/despues).")
+        bloque = int(payload.get("bloque") or 1)
+        archivo, peso_kb = imagen_desde_data_url(
+            payload.get("dataUrl"), f"{tipo}_OT-{orden.pk}_b{bloque}.jpg"
+        )
+        datos = {
+            "orden": orden,
+            "uuid_sync": uuid_sync,
+            "url_imagen": archivo,
+            "peso_kb": peso_kb,
+        }
+        campos = {f.name for f in EvidenciaFotografica._meta.get_fields()}
+        if "tipo" in campos:
+            datos["tipo"] = tipo
+        if "descripcion" in campos:
+            datos["descripcion"] = (payload.get("observacion") or "").strip()
+        ev = EvidenciaFotografica.objects.create(**datos)
+        return {"id": ev.pk}
+
+
+class ApiCerrarFaena(EnvioPWAView):
+    """Firma del mandante + cierre de la orden (pasa a pendiente de auditoría)."""
+
+    def procesar(self, request, payload):
+        uuid_sync = uuid_valido(payload.get("uuid_sync"))
+        existente = FirmaDigital.objects.filter(uuid_sync=uuid_sync).first()
+        if existente:
+            return {"id": existente.pk, "duplicado": True}
+
+        orden = orden_para_envio(payload)
+        if FirmaDigital.objects.filter(orden=orden).exists():
+            raise ErrorEnvio("Esta orden ya tiene la firma del mandante registrada.", status=409)
+
+        tipos = {tipo_evidencia(e) for e in EvidenciaFotografica.objects.filter(orden=orden)}
+        if not {"antes", "despues"} <= tipos:
+            raise ErrorEnvio("Faltan las fotos «Antes» y «Después» de la faena.")
+
+        firma = payload.get("firma") or {}
+        nombre = (firma.get("nombre") or "").strip()
+        rut = (firma.get("rut") or "").strip()
+        cargo = (firma.get("cargo") or "").strip()
+        imagen = firma.get("imagen_base64") or ""
+        if not (nombre and rut and cargo):
+            raise ErrorEnvio("Faltan datos del receptor (RUT, nombre o cargo).")
+        if not imagen.startswith("data:image/png;base64,"):
+            raise ErrorEnvio("La firma no tiene un formato válido.")
+
+        hash_integridad = hashlib.sha256(
+            f"{orden.pk}|{rut}|{nombre}|{cargo}|{imagen}".encode("utf-8")
+        ).hexdigest()
+        nueva = FirmaDigital.objects.create(
+            orden=orden,
+            uuid_sync=uuid_sync,
+            imagen_base64_url=imagen,
+            nombre_firmante=nombre[:150],
+            rut_firmante=rut[:20],
+            cargo_firmante=cargo[:120],
+            hash_integridad=hash_integridad,
+        )
+
+        orden.estado = "pendiente_auditoria"
+        orden.fecha_cierre = timezone.now()
+        orden.save(update_fields=["estado", "fecha_cierre"])
+        return {"id": nueva.pk, "cerrada_en": orden.fecha_cierre.isoformat()}
