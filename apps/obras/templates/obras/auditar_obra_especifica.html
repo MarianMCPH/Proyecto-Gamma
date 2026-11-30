@@ -19,7 +19,43 @@
 
         {% csrf_token %}
 
-        <!-- Resumen Operativo (Sin presupuesto) -->
+        <!-- Estado de Avance del Proyecto -->
+        <div class="card-custom p-4 mb-4">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2 border-bottom">
+                <h6 class="fw-bold text-uppercase text-secondary mb-0 small">Estado de Avance de la Obra</h6>
+                <span class="badge rounded-pill bg-primary-subtle text-primary fw-semibold px-3 py-1">
+                    {{ orden_auditoria.porcentaje_avance }}% completado
+                </span>
+            </div>
+
+            <div class="progress avance-barra-track mb-3"
+                role="progressbar"
+                aria-valuenow="{{ orden_auditoria.porcentaje_avance }}"
+                aria-valuemin="0"
+                aria-valuemax="100">
+                <div id="barraAvanceFill"
+                    class="progress-bar avance-barra-fill"
+                    data-porcentaje="{{ orden_auditoria.porcentaje_avance }}"></div>
+            </div>
+
+            <div class="row row-cols-1 row-cols-sm-2 row-cols-lg-4 g-3">
+                {% for etapa in orden_auditoria.etapas_avance %}
+                <div class="col">
+                    <div class="etapa-avance-item etapa-{{ etapa.estado_paso }} p-3 rounded h-100 d-flex align-items-center gap-3">
+                        <div class="etapa-icono flex-shrink-0">
+                            <i class="bi {{ etapa.icono }}"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="etapa-titulo fw-bold small">{{ etapa.titulo }}</div>
+                            <div class="text-muted" style="font-size: 0.78rem;">{{ etapa.detalle }}</div>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+
+        <!-- Resumen Operativo -->
         <div class="card-custom p-4 mb-4">
             <h6 class="fw-bold text-uppercase text-secondary mb-3 pb-2 border-bottom small">Resumen Operativo</h6>
             <div class="row g-3 small text-secondary">
@@ -38,6 +74,7 @@
                 <div class="col-md-6"><strong>GPS Faena:</strong> {{ orden_auditoria.gps_faena }}</div>
             </div>
         </div>
+
         <!-- Desglose de Presupuesto de la Obra -->
         <div class="card-custom p-4 mb-4">
             <h6 class="fw-bold text-uppercase text-secondary mb-3 pb-2 border-bottom small">
@@ -186,4 +223,15 @@
 
     <!-- Script para el Zoom de imágenes y el Modal de Éxito -->
     <script src="{% static 'js/auditoria_detalle.js' %}"></script>
+    <script>
+    (function () {
+        var barra = document.getElementById("barraAvanceFill");
+        if (barra) {
+            var pct = parseFloat(barra.getAttribute("data-porcentaje") || "0");
+            if (!isNaN(pct)) {
+                barra.style.width = Math.max(0, Math.min(100, pct)) + "%";
+            }
+        }
+    })();
+    </script>
 {% endblock %}

@@ -624,6 +624,78 @@ class AuditarObraEspecifica(TemplateView):
                     return valor.strip()
         return ""
 
+    def _formatear_fecha_corta(self, dt):
+        if not dt:
+            return ""
+        if hasattr(dt, "strftime"):
+            return dt.strftime("%d/%m/%Y %H:%M")
+        return str(dt)
+
+    def _construir_avance(self, orden, estado_raw, fecha_cierre_dt):
+        # Determinar índice actual (0: Programada, 1: En proceso, 2: En revisión, 3: Finalizada)
+        if estado_raw in {"aprobada", "aprobadas", "validada", "validadas", "auditada", "auditadas", "facturada", "finalizada"}:
+            indice_actual = 3
+            porcentaje = 100
+        elif estado_raw in {"pendiente_auditoria", "en_revision", "revision", "observada"} or fecha_cierre_dt:
+            indice_actual = 2
+            porcentaje = 75
+        elif estado_raw in {"en_proceso", "en proceso", "en_curso", "en curso", "ejecucion", "en_ejecucion"} or getattr(orden, "fecha_inicio_faena", None):
+            indice_actual = 1
+            porcentaje = 50
+        else:
+            indice_actual = 0
+            porcentaje = 25
+
+        fecha_prog = orden.fecha_programada.strftime("%d/%m/%Y") if getattr(orden, "fecha_programada", None) else "Sin fecha"
+        fecha_inicio = self._formatear_fecha_corta(getattr(orden, "fecha_inicio_faena", None)) or "Pendiente"
+        fecha_cierre_str = self._formatear_fecha_corta(fecha_cierre_dt) or "En revisión"
+        fecha_audit = self._formatear_fecha_corta(getattr(orden, "fecha_auditoria", None))
+        if not fecha_audit and indice_actual == 3:
+            fecha_audit = "Aprobada"
+        elif not fecha_audit:
+            fecha_audit = "Pendiente"
+
+        definicion = [
+            {
+                "titulo": "Programada",
+                "detalle": f"Fecha: {fecha_prog}",
+                "icono": "bi-calendar-check",
+            },
+            {
+                "titulo": "En proceso",
+                "detalle": f"Inicio faena: {fecha_inicio}",
+                "icono": "bi-gear-wide-connected",
+            },
+            {
+                "titulo": "En revisión",
+                "detalle": f"Cierre / auditoría: {fecha_cierre_str}",
+                "icono": "bi-search",
+            },
+            {
+                "titulo": "Finalizada",
+                "detalle": fecha_audit,
+                "icono": "bi-check-circle-fill",
+            },
+        ]
+
+        etapas = []
+        for idx, paso in enumerate(definicion):
+            if idx < indice_actual:
+                estado_paso = "completada"
+            elif idx == indice_actual:
+                estado_paso = "actual"
+            else:
+                estado_paso = "pendiente"
+
+            etapas.append({
+                "titulo": paso["titulo"],
+                "detalle": paso["detalle"],
+                "icono": paso["icono"],
+                "estado_paso": estado_paso,
+            })
+
+        return etapas, porcentaje
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         orden = self._obtener_orden()
@@ -633,11 +705,17 @@ class AuditarObraEspecifica(TemplateView):
             return context
 
         estado_raw = (orden.estado or "").strip().lower()
-        if estado_raw in {"aprobada", "aprobadas", "validada", "validadas", "auditada", "auditadas"}:
-            estado_label = "Aprobada"
+        if estado_raw in {"aprobada", "aprobadas", "validada", "validadas", "auditada", "auditadas", "facturada"}:
+            estado_label = "Aprobada" if "aprob" in estado_raw or "valid" in estado_raw or "audit" in estado_raw else estado_raw.capitalize()
             es_aprobada = True
-        elif estado_raw in {"en_proceso", "en proceso", "en_curso", "en curso"}:
+        elif estado_raw in {"en_proceso", "en proceso", "en_curso", "en curso", "ejecucion", "en_ejecucion"}:
             estado_label = "En proceso"
+            es_aprobada = False
+        elif estado_raw in {"pendiente_auditoria", "en_revision", "revision"}:
+            estado_label = "En revisión"
+            es_aprobada = False
+        elif estado_raw == "observada":
+            estado_label = "Observada"
             es_aprobada = False
         else:
             estado_label = "Pendiente de Aprobación"
@@ -660,6 +738,8 @@ class AuditarObraEspecifica(TemplateView):
             fecha_cierre = f"{orden.fecha_programada.strftime('%d/%m/%Y')} (Programada)"
         else:
             fecha_cierre = "Pendiente de cierre"
+
+        etapas_avance, porcentaje_avance = self._construir_avance(orden, estado_raw, fecha_cierre_dt)
 
         lat = getattr(orden, "latitud", None) or getattr(orden, "gps_lat", None)
         lng = getattr(orden, "longitud", None) or getattr(orden, "gps_lng", None)
@@ -742,6 +822,8 @@ class AuditarObraEspecifica(TemplateView):
             "tipo_servicio": orden.tipo_servicio or "-",
             "estado_label": estado_label,
             "es_aprobada": es_aprobada,
+            "etapas_avance": etapas_avance,
+            "porcentaje_avance": porcentaje_avance,
             "tecnico": tecnico_nombre,
             "fecha_cierre": fecha_cierre,
             "gps_faena": gps_faena,
