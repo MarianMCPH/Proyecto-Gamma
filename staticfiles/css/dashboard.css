@@ -1,0 +1,60 @@
+
+/* =================================================
+   ESTILOS DASHBOARD OPERATIVO - FYAG SpA
+   ================================================= */
+
+/* --- FONDO GENERAL DEL DASHBOARD --- */
+body {
+    background-color: #f4f6f9;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    margin: 0;
+    padding: 0;
+}
+
+/* =================================================
+   TARJETAS Y CONTENEDORES BLANCOS
+   ================================================= */
+
+.card-custom {
+    background-color: #ffffff;
+    border-radius: 12px;
+    border: 1px solid #e0e0e0;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.02);
+}
+
+/* =================================================
+   TARJETAS KPI SUPERIORES
+   ================================================= */
+
+.kpi-card {
+    background-color: #ffffff;
+    border-radius: 12px;
+    border: 1px solid #e0e0e0;
+    padding: 20px;
+}
+
+.kpi-card-danger {
+    background-color: #f8d7da !important;
+    border-color: #f5c6cb !important;
+}
+
+.kpi-card-success {
+    background-color: #d1e7dd !important;
+    border-color: #badbcc !important;
+}
+
+/* =================================================
+   BOTÓN INSTITUCIONAL DEL DASHBOARD
+   ================================================= */
+
+.btn-institutional {
+    background-color: #2e3252;
+    color: #ffffff;
+    border-radius: 8px;
+    border: none;
+}
+
+.btn-institutional:hover {
+    background-color: #1f2238;
+    color: #ffffff;
+}

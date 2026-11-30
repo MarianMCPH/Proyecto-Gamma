@@ -1,0 +1,366 @@
+.canceladas-wrapper {
+    background-color: #f4f3f1;
+    min-height: calc(100vh - 60px);
+}
+
+.icono-canceladas-header {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 2.5px solid #e04f26;
+    color: #e04f26;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.45rem;
+    background-color: #fff5f2;
+}
+
+.titulo-canceladas {
+    color: #2b2b2b;
+    font-size: 1.55rem;
+}
+
+.subtitulo-canceladas {
+    font-size: 0.92rem;
+    color: #6c6c6c !important;
+}
+
+.btn-naranja-fyag {
+    background-color: #e04f26;
+    border-color: #e04f26;
+    color: #ffffff;
+    border-radius: 8px;
+    transition: background-color 0.15s ease;
+}
+
+.btn-naranja-fyag:hover:not(:disabled) {
+    background-color: #c7411c;
+    border-color: #c7411c;
+    color: #ffffff;
+}
+
+.card-canceladas-main {
+    background-color: #faf9f7;
+    border-radius: 12px;
+}
+
+.input-buscar-fyag .input-group-text,
+.input-buscar-fyag .form-control,
+.select-razon-fyag {
+    background-color: #f3f2ef !important;
+    border: 1px solid #e2e0dc;
+    border-radius: 8px;
+    color: #494949;
+    font-size: 0.92rem;
+    height: 42px;
+}
+
+.input-buscar-fyag .input-group-text {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.input-buscar-fyag .form-control {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+.tabla-canceladas-fyag thead th {
+    background-color: #efeeeb;
+    color: #3a3a3a;
+    font-weight: 700;
+    font-size: 0.88rem;
+    border-bottom: 1px solid #e2e0dc;
+    padding: 14px 16px;
+}
+
+.tabla-canceladas-fyag tbody td {
+    padding: 16px;
+    border-bottom: 1px solid #e7e5e1;
+    font-size: 0.92rem;
+}
+
+.btn-restaurar-suave {
+    background-color: #f6e6e1;
+    color: #8c4a38;
+    border: 1px solid #ebd2ca;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 0.84rem;
+    transition: all 0.15s ease;
+}
+
+.btn-restaurar-suave:hover {
+    background-color: #e04f26;
+    color: #ffffff;
+    border-color: #e04f26;
+}
+
+.paginacion-fyag .page-link {
+    border-radius: 6px !important;
+    margin: 0 3px;
+    border: 1px solid #dedcd8;
+    color: #555;
+    background-color: #f3f2ef;
+}
+
+.paginacion-fyag .page-item.active .page-link {
+    background-color: #e04f26;
+    border-color: #e04f26;
+    color: #ffffff;
+    font-weight: 600;
+}
+
+/* Modo oscuro */
+html.modo-oscuro .canceladas-wrapper {
+    background-color: #111622;
+}
+
+html.modo-oscuro .titulo-canceladas {
+    color: #f8fafc;
+}
+
+html.modo-oscuro .card-canceladas-main {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .tabla-canceladas-fyag thead th {
+    background-color: #252d3f !important;
+    color: #e2e8f0 !important;
+    border-bottom-color: #334155 !important;
+}
+
+html.modo-oscuro .tabla-canceladas-fyag tbody td {
+    border-bottom-color: #2c3548 !important;
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .input-buscar-fyag .input-group-text,
+html.modo-oscuro .input-buscar-fyag .form-control,
+html.modo-oscuro .select-razon-fyag,
+html.modo-oscuro .form-control[readonly],
+html.modo-oscuro textarea.form-control {
+    background-color: #161b26 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+/* =================================================
+   MODO OSCURO COMPLETO - OBRAS CANCELADAS
+   ================================================= */
+
+html.modo-oscuro .canceladas-wrapper {
+    background-color: #111622 !important;
+}
+
+html.modo-oscuro .icono-canceladas-header {
+    background-color: #3b1d24 !important;
+    border-color: #e04f26 !important;
+    color: #fca5a5 !important;
+}
+
+html.modo-oscuro .titulo-canceladas {
+    color: #f8fafc !important;
+}
+
+html.modo-oscuro .subtitulo-canceladas {
+    color: #94a3b8 !important;
+}
+
+html.modo-oscuro .card-canceladas-main {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .tabla-canceladas-fyag thead th {
+    background-color: #252d3f !important;
+    color: #e2e8f0 !important;
+    border-bottom-color: #334155 !important;
+}
+
+html.modo-oscuro .tabla-canceladas-fyag tbody td {
+    border-bottom-color: #2c3548 !important;
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .input-buscar-fyag .input-group-text,
+html.modo-oscuro .input-buscar-fyag .form-control,
+html.modo-oscuro .select-razon-fyag,
+html.modo-oscuro .form-control[readonly],
+html.modo-oscuro textarea.form-control {
+    background-color: #161b26 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .btn-restaurar-suave {
+    background-color: #3b1d24 !important;
+    color: #fecaca !important;
+    border-color: #7f1d1d !important;
+}
+
+html.modo-oscuro .btn-restaurar-suave:hover {
+    background-color: #e04f26 !important;
+    color: #ffffff !important;
+    border-color: #e04f26 !important;
+}
+
+html.modo-oscuro .paginacion-fyag .page-link {
+    background-color: #161b26 !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+}
+
+html.modo-oscuro .paginacion-fyag .page-item.active .page-link {
+    background-color: #e04f26 !important;
+    border-color: #e04f26 !important;
+    color: #ffffff !important;
+}
+
+html.modo-oscuro .canceladas-wrapper {
+    background-color: #111622 !important;
+}
+
+html.modo-oscuro .icono-canceladas-header {
+    background-color: #3b1d24 !important;
+    border-color: #e04f26 !important;
+    color: #fca5a5 !important;
+}
+
+html.modo-oscuro .titulo-canceladas {
+    color: #f8fafc !important;
+}
+
+html.modo-oscuro .subtitulo-canceladas {
+    color: #94a3b8 !important;
+}
+
+html.modo-oscuro .card-canceladas-main {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .tabla-canceladas-fyag thead th {
+    background-color: #252d3f !important;
+    color: #e2e8f0 !important;
+    border-bottom-color: #334155 !important;
+}
+
+html.modo-oscuro .tabla-canceladas-fyag tbody td {
+    border-bottom-color: #2c3548 !important;
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .input-buscar-fyag .input-group-text,
+html.modo-oscuro .input-buscar-fyag .form-control,
+html.modo-oscuro .select-razon-fyag,
+html.modo-oscuro .form-control[readonly],
+html.modo-oscuro textarea.form-control {
+    background-color: #161b26 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .btn-restaurar-suave {
+    background-color: #3b1d24 !important;
+    color: #fecaca !important;
+    border-color: #7f1d1d !important;
+}
+
+html.modo-oscuro .btn-restaurar-suave:hover {
+    background-color: #e04f26 !important;
+    color: #ffffff !important;
+    border-color: #e04f26 !important;
+}
+
+html.modo-oscuro .paginacion-fyag .page-link {
+    background-color: #161b26 !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+}
+
+html.modo-oscuro .paginacion-fyag .page-item.active .page-link {
+    background-color: #e04f26 !important;
+    border-color: #e04f26 !important;
+    color: #ffffff !important;
+}
+
+html.modo-oscuro .card-canceladas-main,
+html.modo-oscuro .canceladas-wrapper .card {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+/* =================================================
+   MODO OSCURO - DETALLE DE OBRA CANCELADA
+   ================================================= */
+
+html.modo-oscuro .canceladas-wrapper .card,
+html.modo-oscuro .detalle-obra-card,
+html.modo-oscuro .card-custom {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+/* Títulos de sección y textos en las tarjetas del detalle */
+html.modo-oscuro .canceladas-wrapper .card h5,
+html.modo-oscuro .canceladas-wrapper .card h6,
+html.modo-oscuro .canceladas-wrapper .card .text-dark,
+html.modo-oscuro .canceladas-wrapper .card label,
+html.modo-oscuro .canceladas-wrapper .card strong,
+html.modo-oscuro .canceladas-wrapper .card p,
+html.modo-oscuro .canceladas-wrapper .card span {
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .canceladas-wrapper .card .text-muted {
+    color: #94a3b8 !important;
+}
+
+/* Mantener el color rojo del estado "Cancelada" */
+html.modo-oscuro .canceladas-wrapper .text-danger {
+    color: #f87171 !important;
+}
+
+/* Botón volver (←) */
+html.modo-oscuro .canceladas-wrapper .btn-outline-secondary,
+html.modo-oscuro .canceladas-wrapper .btn-outline-dark,
+html.modo-oscuro .btn-volver-fyag {
+    color: #f1f5f9 !important;
+    border-color: #64748b !important;
+    background-color: #161b26 !important;
+}
+
+html.modo-oscuro .canceladas-wrapper .btn-outline-secondary:hover,
+html.modo-oscuro .canceladas-wrapper .btn-outline-dark:hover,
+html.modo-oscuro .btn-volver-fyag:hover {
+    background-color: #252d3f !important;
+    color: #ffffff !important;
+}
+
+/* Acción / enlace "Devolver material" en la tabla de inventario */
+html.modo-oscuro .canceladas-wrapper table a,
+html.modo-oscuro .canceladas-wrapper table button,
+html.modo-oscuro .canceladas-wrapper table .btn-link {
+    color: #93c5fd !important;
+}
+
+html.modo-oscuro .canceladas-wrapper table a:hover,
+html.modo-oscuro .canceladas-wrapper table button:hover {
+    color: #bfdbfe !important;
+}
+
+/* Botón inferior "Obra cancelada" */
+html.modo-oscuro .canceladas-wrapper .btn-secondary,
+html.modo-oscuro .canceladas-wrapper .btn[disabled] {
+    background-color: #252d3f !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+    opacity: 1 !important;
+}

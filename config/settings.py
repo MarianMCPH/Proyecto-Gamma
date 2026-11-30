@@ -16,7 +16,7 @@ from django.contrib.messages import constants as messages
 from pathlib import Path
 from dotenv import load_dotenv
 
-#AGREGADO PARA FUNCIONALIDAD DE LA BASE DE DATOS
+# AGREGADO PARA FUNCIONALIDAD DE LA BASE DE DATOS
 load_dotenv()
 pymysql.install_as_MySQLdb()
 
@@ -28,10 +28,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-)5wz+foo*z36oh0mm1&a@t(o$wmi&5=*^c=74t%n^!b32yozch'
+SECRET_KEY = os.environ.get(
+    'SECRET_KEY',
+    'django-insecure-)5wz+foo*z36oh0mm1&a@t(o$wmi&5=*^c=74t%n^!b32yozch',
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 'yes')
+DEBUG = os.environ.get('DEBUG', 'False').lower() in ('true', '1', 'yes')
 
 ALLOWED_HOSTS = ['*']
 CSRF_TRUSTED_ORIGINS = ['https://*.cleverapps.io']
@@ -89,7 +92,6 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
@@ -125,13 +127,6 @@ STORAGES = {
     },
 }
 
-PASSWORD_HASHERS = [
-    "django.contrib.auth.hashers.BCryptSHA256PasswordHasher",
-    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
-    "django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher",
-    "django.contrib.auth.hashers.Argon2PasswordHasher",
-    "django.contrib.auth.hashers.BCryptPasswordHasher",
-]
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
