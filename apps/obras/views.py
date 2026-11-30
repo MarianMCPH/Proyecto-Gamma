@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import json
+import re
+
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
@@ -25,9 +27,18 @@ from apps.inventario.models import (
 )
 from .models import Cliente, EvidenciaFotografica, FirmaDigital, OrdenTrabajo, ReporteGenerado
 
+RESPALDO_OBRA_CLP = Decimal("500000")
+
+
+def _formatear_clp(valor) -> str:
+    monto = int(round(float(valor or 0)))
+    return f"${monto:,}".replace(",", ".")
+
 Usuario = get_user_model()
 CLAVE_SESION_AUDITORIA = "ordenes_ocultas_auditoria"
 CLAVE_SESION_GESTION_OCULTAS = "ordenes_ocultas_gestion"
+
+TELEFONO_CL_RE = re.compile(r"^(?:\+?56)?9\d{8}$")
 
 RAZONES_CANCELACION_DEFAULT = [
     "Problemas de terreno",
@@ -45,6 +56,11 @@ ESTADOS_EN_REVISION_CANCELACION = {
 }
 
 MONTO_EXTRA_OBRA = Decimal("500000")
+
+
+def normalizar_telefono_cl(telefono_raw: str) -> str:
+    """Limpia espacios, guiones y paréntesis para validar teléfonos chilenos (+569 / 569 / 9)."""
+    return re.sub(r"[\s()-]", "", (telefono_raw or "").strip())
 
 
 def obtener_tecnicos_activos():
@@ -79,6 +95,7 @@ def _obtener_kit_de_orden(orden):
         .order_by("-id")
         .first()
     )
+
 
 def _obtener_kit_para_servicio(tipo_servicio: str):
     """Obtiene el kit asociado al tipo de servicio (insensible a mayúsculas/espacios)."""
@@ -152,7 +169,7 @@ class ObraCreateView(TemplateView):
     def post(self, request, *args, **kwargs):
         cliente_nombre = request.POST.get("cliente_nombre", "").strip()
         contacto_planta = request.POST.get("contacto_planta", "").strip()
-        telefono_contacto = request.POST.get("telefono_contacto", "").strip()
+        telefono_contacto_raw = request.POST.get("telefono_contacto", "").strip()
         tipo_servicio = request.POST.get("tipo_servicio", "").strip()
         tecnico_id = request.POST.get("tecnico", "").strip()
         fecha_hora_inicio = request.POST.get("fecha_hora_inicio", "").strip()
@@ -164,7 +181,7 @@ class ObraCreateView(TemplateView):
         if not all([
             cliente_nombre,
             contacto_planta,
-            telefono_contacto,
+            telefono_contacto_raw,
             tipo_servicio,
             tecnico_id,
             fecha_hora_inicio,
@@ -176,6 +193,13 @@ class ObraCreateView(TemplateView):
                 status=400,
             )
 
+        telefono_limpio = normalizar_telefono_cl(telefono_contacto_raw)
+        if not TELEFONO_CL_RE.match(telefono_limpio):
+            return JsonResponse(
+                {"ok": False, "error": "Ingrese un teléfono válido con formato +569XXXXXXXX, +56 9 XXXX XXXX o 9XXXXXXXX."},
+                status=400,
+            )
+
         try:
             dt_programada = datetime.strptime(fecha_hora_inicio, "%Y-%m-%dT%H:%M")
         except ValueError:
@@ -184,11 +208,17 @@ class ObraCreateView(TemplateView):
                 status=400,
             )
 
+        ahora_local = timezone.localtime(timezone.now()).replace(tzinfo=None)
+        if dt_programada.date() < ahora_local.date() or dt_programada < ahora_local:
+            return JsonResponse(
+                {"ok": False, "error": "No se puede ingresar una fecha u hora anterior a hoy."},
+                status=400,
+            )
+
         try:
             with transaction.atomic():
                 tecnico = obtener_tecnicos_activos().get(pk=tecnico_id)
 
-                # Resolver kit: prioriza kit_id enviado si existe, o busca por tipo_servicio
                 kit_asignado = None
                 if kit_id_post.isdigit():
                     kit_asignado = (
@@ -204,7 +234,6 @@ class ObraCreateView(TemplateView):
                         f"No hay kits disponibles para el tipo de servicio '{tipo_servicio}'."
                     )
 
-                # Validar y descontar stock de todos los materiales del kit antes de guardar la obra
                 usuario_mov = (
                     request.user
                     if getattr(request, "user", None) and request.user.is_authenticated
@@ -238,39 +267,38 @@ class ObraCreateView(TemplateView):
 
                 presupuesto_final = total_kit + MONTO_EXTRA_OBRA
 
-                contacto_formateado = f"{contacto_planta} ({telefono_contacto})"
+                contacto_formateado = f"{contacto_planta} ({telefono_limpio})"[:150]
 
                 cliente = Cliente.objects.filter(razon_social__iexact=cliente_nombre).first()
                 if cliente is None:
                     rut_temporal = f"SIN-RUT-{OrdenTrabajo.objects.count() + 1}-{int(datetime.now().timestamp())}"[:20]
                     cliente = Cliente.objects.create(
-                        razon_social=cliente_nombre,
+                        razon_social=cliente_nombre[:200],
                         rut=rut_temporal,
-                        direccion=direccion_faena,
+                        direccion=direccion_faena[:255],
                         contacto=contacto_formateado,
                     )
                 else:
                     cliente.contacto = contacto_formateado
                     if direccion_faena:
-                        cliente.direccion = direccion_faena
+                        cliente.direccion = direccion_faena[:255]
                     cliente.save()
 
                 detalle_instrucciones = (
-                    f"[{urgencia}] Contacto en planta: {contacto_planta} | Tel: {telefono_contacto}\n"
+                    f"[{urgencia}] Contacto en planta: {contacto_planta} | Tel: {telefono_limpio}\n"
                     f"{instrucciones}"
                 )
 
                 orden_kwargs = {
                     "cliente": cliente,
                     "tecnico": tecnico,
-                    "tipo_servicio": tipo_servicio,
+                    "tipo_servicio": tipo_servicio[:100],
                     "fecha_programada": dt_programada.date(),
-                    "direccion": direccion_faena,
+                    "direccion": direccion_faena[:255],
                     "estado": "programada",
                     "observacion_auditoria": detalle_instrucciones,
                 }
 
-                # Guarda presupuesto_total y kit si existen en OrdenTrabajo
                 campos_orden = {f.name for f in OrdenTrabajo._meta.get_fields()}
                 if "presupuesto_total" in campos_orden:
                     orden_kwargs["presupuesto_total"] = presupuesto_final
@@ -640,6 +668,78 @@ class AuditarObraEspecifica(TemplateView):
                     return valor.strip()
         return ""
 
+    def _formatear_fecha_corta(self, dt):
+        if not dt:
+            return ""
+        if hasattr(dt, "strftime"):
+            return dt.strftime("%d/%m/%Y %H:%M")
+        return str(dt)
+
+    def _construir_avance(self, orden, estado_raw, fecha_cierre_dt):
+        # Determinar índice actual (0: Programada, 1: En proceso, 2: En revisión, 3: Finalizada)
+        if estado_raw in {"aprobada", "aprobadas", "validada", "validadas", "auditada", "auditadas", "facturada", "finalizada"}:
+            indice_actual = 3
+            porcentaje = 100
+        elif estado_raw in {"pendiente_auditoria", "en_revision", "revision", "observada"} or fecha_cierre_dt:
+            indice_actual = 2
+            porcentaje = 75
+        elif estado_raw in {"en_proceso", "en proceso", "en_curso", "en curso", "ejecucion", "en_ejecucion"} or getattr(orden, "fecha_inicio_faena", None):
+            indice_actual = 1
+            porcentaje = 50
+        else:
+            indice_actual = 0
+            porcentaje = 25
+
+        fecha_prog = orden.fecha_programada.strftime("%d/%m/%Y") if getattr(orden, "fecha_programada", None) else "Sin fecha"
+        fecha_inicio = self._formatear_fecha_corta(getattr(orden, "fecha_inicio_faena", None)) or "Pendiente"
+        fecha_cierre_str = self._formatear_fecha_corta(fecha_cierre_dt) or "En revisión"
+        fecha_audit = self._formatear_fecha_corta(getattr(orden, "fecha_auditoria", None))
+        if not fecha_audit and indice_actual == 3:
+            fecha_audit = "Aprobada"
+        elif not fecha_audit:
+            fecha_audit = "Pendiente"
+
+        definicion = [
+            {
+                "titulo": "Programada",
+                "detalle": f"Fecha: {fecha_prog}",
+                "icono": "bi-calendar-check",
+            },
+            {
+                "titulo": "En proceso",
+                "detalle": f"Inicio faena: {fecha_inicio}",
+                "icono": "bi-gear-wide-connected",
+            },
+            {
+                "titulo": "En revisión",
+                "detalle": f"Cierre / auditoría: {fecha_cierre_str}",
+                "icono": "bi-search",
+            },
+            {
+                "titulo": "Finalizada",
+                "detalle": fecha_audit,
+                "icono": "bi-check-circle-fill",
+            },
+        ]
+
+        etapas = []
+        for idx, paso in enumerate(definicion):
+            if idx < indice_actual:
+                estado_paso = "completada"
+            elif idx == indice_actual:
+                estado_paso = "actual"
+            else:
+                estado_paso = "pendiente"
+
+            etapas.append({
+                "titulo": paso["titulo"],
+                "detalle": paso["detalle"],
+                "icono": paso["icono"],
+                "estado_paso": estado_paso,
+            })
+
+        return etapas, porcentaje
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         orden = self._obtener_orden()
@@ -649,11 +749,17 @@ class AuditarObraEspecifica(TemplateView):
             return context
 
         estado_raw = (orden.estado or "").strip().lower()
-        if estado_raw in {"aprobada", "aprobadas", "validada", "validadas", "auditada", "auditadas"}:
-            estado_label = "Aprobada"
+        if estado_raw in {"aprobada", "aprobadas", "validada", "validadas", "auditada", "auditadas", "facturada"}:
+            estado_label = "Aprobada" if "aprob" in estado_raw or "valid" in estado_raw or "audit" in estado_raw else estado_raw.capitalize()
             es_aprobada = True
-        elif estado_raw in {"en_proceso", "en proceso", "en_curso", "en curso"}:
+        elif estado_raw in {"en_proceso", "en proceso", "en_curso", "en curso", "ejecucion", "en_ejecucion"}:
             estado_label = "En proceso"
+            es_aprobada = False
+        elif estado_raw in {"pendiente_auditoria", "en_revision", "revision"}:
+            estado_label = "En revisión"
+            es_aprobada = False
+        elif estado_raw == "observada":
+            estado_label = "Observada"
             es_aprobada = False
         else:
             estado_label = "Pendiente de Aprobación"
@@ -677,6 +783,8 @@ class AuditarObraEspecifica(TemplateView):
         else:
             fecha_cierre = "Pendiente de cierre"
 
+        etapas_avance, porcentaje_avance = self._construir_avance(orden, estado_raw, fecha_cierre_dt)
+
         lat = getattr(orden, "latitud", None) or getattr(orden, "gps_lat", None)
         lng = getattr(orden, "longitud", None) or getattr(orden, "gps_lng", None)
         if lat and lng:
@@ -698,18 +806,45 @@ class AuditarObraEspecifica(TemplateView):
             .exclude(estado_validacion__iexact="rechazada")
             .order_by("id")
         )
+
+        respaldo_extra = Decimal("500000")
+        total_materiales = Decimal("0.00")
         materiales_consumidos = []
+
         for mov in movimientos:
+            cant_dec = Decimal(str(mov.cantidad or 0))
+            precio_dec = Decimal(str(getattr(mov.material, "precio_unitario", 0) or 0))
+            subtotal_dec = cant_dec * precio_dec
+            total_materiales += subtotal_dec
+
             cant = f"{mov.cantidad:g}" if mov.cantidad is not None else "0"
             unidad = mov.material.unidad_medida if mov.material else "un"
             materiales_consumidos.append({
                 "nombre": mov.material.nombre if mov.material else "Material",
                 "cantidad": f"{cant} {unidad}",
+                "subtotal_formateado": _formatear_clp(subtotal_dec),
             })
 
+        if not materiales_consumidos and orden.tipo_servicio:
+            kit_asociado = (
+                KitHerramientas.objects.filter(
+                    activo=True, tipo_servicio__iexact=orden.tipo_servicio.strip()
+                )
+                .prefetch_related("detalles__material")
+                .first()
+            )
+            if kit_asociado:
+                total_materiales = Decimal(str(kit_asociado.total_presupuesto or 0))
+
+        total_final = total_materiales + respaldo_extra
+
         # Evidencia multimedia y firma digital: las guarda la PWA en EvidenciaFotografica y FirmaDigital
-        evidencia_1 = self._foto_de_tipo(orden, "antes")
-        evidencia_2 = self._foto_de_tipo(orden, "despues")
+        evidencia_1 = self._foto_de_tipo(orden, "antes") or self._obtener_campo_archivo(
+            orden, ("foto_antes", "imagen_antes", "evidencia_1", "foto_1", "imagen_1")
+        )
+        evidencia_2 = self._foto_de_tipo(orden, "despues") or self._obtener_campo_archivo(
+            orden, ("foto_despues", "imagen_despues", "evidencia_2", "foto_2", "imagen_2")
+        )
 
         firma = FirmaDigital.objects.filter(orden=orden).first()
         firma_url = firma.imagen_base64_url if firma else ""   # data:image/png;base64,... sirve directo en <img src>
@@ -734,11 +869,16 @@ class AuditarObraEspecifica(TemplateView):
             "tipo_servicio": orden.tipo_servicio or "-",
             "estado_label": estado_label,
             "es_aprobada": es_aprobada,
+            "etapas_avance": etapas_avance,
+            "porcentaje_avance": porcentaje_avance,
             "tecnico": tecnico_nombre,
             "fecha_cierre": fecha_cierre,
             "gps_faena": gps_faena,
             "checklist_items": checklist_items,
             "materiales_consumidos": materiales_consumidos,
+            "total_materiales_formateado": _formatear_clp(total_materiales),
+            "monto_respaldo_formateado": _formatear_clp(respaldo_extra),
+            "total_final_formateado": _formatear_clp(total_final),
             "evidencia_1": evidencia_1,
             "evidencia_2": evidencia_2,
             "firmante_nombre": firmante_nombre,
@@ -776,7 +916,7 @@ class AuditarObraEspecifica(TemplateView):
 
 
 class ProgresoResultadosObrasView(TemplateView):
-    """Vista ejecutiva de progreso, distribución por estado y evolución temporal de obras."""
+    """Vista ejecutiva de progreso, distribución por estado y ganancias de obras finalizadas."""
 
     template_name = "obras/progreso_resultados.html"
 
@@ -786,8 +926,16 @@ class ProgresoResultadosObrasView(TemplateView):
     ]
     DIAS_SEMANA_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 
-    def _clasificar_estado(self, estado_raw: str):
-        estado = (estado_raw or "").strip().lower()
+    def _clasificar_estado(self, orden):
+        if getattr(orden, "fecha_inicio_faena", None) is not None and (orden.estado or "").strip().lower() not in {
+            "aprobada", "aprobadas", "finalizada", "finalizadas",
+            "facturada", "completada", "validada",
+            "cancelada", "canceladas", "anulada", "anuladas",
+            "rechazada", "baja",
+        }:
+            return "en_ejecucion", "En ejecución", "badge-estado-ejecucion", "bi-play-circle-fill"
+
+        estado = (orden.estado or "").strip().lower()
         if estado in {
             "aprobada", "aprobadas", "finalizada", "finalizadas",
             "facturada", "completada", "validada",
@@ -812,6 +960,25 @@ class ProgresoResultadosObrasView(TemplateView):
                 return val.date() if hasattr(val, "date") else val
         return None
 
+    def _calcular_ganancia_obra(self, orden, kits_por_servicio: dict) -> Decimal:
+        total_materiales = Decimal("0.00")
+        movimientos_validos = [
+            m for m in getattr(orden, "movimientos_prefetched", [])
+            if (m.estado_validacion or "").strip().lower() != "rechazada"
+        ]
+
+        if movimientos_validos:
+            for mov in movimientos_validos:
+                cant = Decimal(str(mov.cantidad or 0))
+                precio = Decimal(str(getattr(mov.material, "precio_unitario", 0) or 0))
+                total_materiales += cant * precio
+        else:
+            kit = kits_por_servicio.get((orden.tipo_servicio or "").strip().lower())
+            if kit:
+                total_materiales = Decimal(str(kit.total_presupuesto or 0))
+
+        return total_materiales + RESPALDO_OBRA_CLP
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         mostrando_historial = self.request.GET.get("historial") == "1"
@@ -827,26 +994,37 @@ class ProgresoResultadosObrasView(TemplateView):
         if periodo == "semana":
             fecha_inicio = hoy - timedelta(days=6)
             periodo_label = "Última semana"
-            titulo_barras = "Obras por día (últimos 7 días)"
+            titulo_barras = "Ganancias por día (obras finalizadas)"
         elif periodo == "mes":
             fecha_inicio = hoy - timedelta(days=29)
             periodo_label = "Último mes"
-            titulo_barras = "Obras por semana (último mes)"
+            titulo_barras = "Ganancias por semana (obras finalizadas)"
         elif periodo == "anio":
             fecha_inicio = hoy.replace(month=1, day=1)
             periodo_label = f"Año {hoy.year}"
-            titulo_barras = "Obras por mes"
+            titulo_barras = "Ganancias por mes (obras finalizadas)"
         else:
             fecha_inicio = None
             periodo_label = "Historial completo"
-            titulo_barras = "Obras por mes (histórico completo)"
+            titulo_barras = "Ganancias por mes (obras finalizadas)"
 
-        qs = OrdenTrabajo.objects.select_related("cliente", "tecnico").order_by("-fecha_programada", "-id")
+        kits_por_servicio = {}
+        for kit in KitHerramientas.objects.filter(activo=True).prefetch_related("detalles"):
+            clave = (kit.tipo_servicio or "").strip().lower()
+            if clave and clave not in kits_por_servicio:
+                kits_por_servicio[clave] = kit
+
+        qs = (
+            OrdenTrabajo.objects.select_related("cliente", "tecnico")
+            .prefetch_related("movimientos_inventario__material")
+            .order_by("-fecha_programada", "-id")
+        )
         todas_ordenes = list(qs)
         total_historico = len(todas_ordenes)
 
         ordenes_filtradas = []
         for orden in todas_ordenes:
+            orden.movimientos_prefetched = list(orden.movimientos_inventario.all())
             fecha_ref = self._obtener_fecha_referencia(orden)
             if fecha_inicio is not None and fecha_ref is not None and fecha_ref < fecha_inicio:
                 continue
@@ -861,9 +1039,15 @@ class ProgresoResultadosObrasView(TemplateView):
         }
 
         lista_obras = []
+        finalizadas_con_ganancia = []
+
         for orden, fecha_ref in ordenes_filtradas:
-            cat, label, badge_clase, icono = self._clasificar_estado(orden.estado)
+            cat, label, badge_clase, icono = self._clasificar_estado(orden)
             conteos[cat] += 1
+
+            ganancia = self._calcular_ganancia_obra(orden, kits_por_servicio)
+            if cat == "finalizadas":
+                finalizadas_con_ganancia.append((orden, fecha_ref, ganancia))
 
             cliente_nombre = orden.cliente.razon_social if orden.cliente else "Sin cliente"
             tecnico_nombre = "Sin asignar"
@@ -898,38 +1082,51 @@ class ProgresoResultadosObrasView(TemplateView):
 
         barras_labels = []
         barras_valores = []
+        total_ganancias = Decimal("0.00")
 
         if periodo == "semana":
             for i in range(6, -1, -1):
                 dia = hoy - timedelta(days=i)
                 barras_labels.append(f"{self.DIAS_SEMANA_ES[dia.weekday()]} {dia.day}")
-                barras_valores.append(sum(1 for _, f in ordenes_filtradas if f == dia))
+                suma_dia = sum(
+                    (g for _, f, g in finalizadas_con_ganancia if f == dia),
+                    Decimal("0.00"),
+                )
+                barras_valores.append(float(suma_dia))
+                total_ganancias += suma_dia
         elif periodo == "mes":
             for bloque in range(4):
                 inicio_b = hoy - timedelta(days=27 - bloque * 7)
                 fin_b = inicio_b + timedelta(days=6)
                 barras_labels.append(f"Sem {bloque + 1}")
-                barras_valores.append(
-                    sum(1 for _, f in ordenes_filtradas if f and inicio_b <= f <= fin_b)
+                suma_sem = sum(
+                    (g for _, f, g in finalizadas_con_ganancia if f and inicio_b <= f <= fin_b),
+                    Decimal("0.00"),
                 )
+                barras_valores.append(float(suma_sem))
+                total_ganancias += suma_sem
         else:
             meses_indices = list(range(1, hoy.month + 1)) if periodo == "anio" else list(range(1, 13))
             if not meses_indices:
                 meses_indices = [hoy.month]
             for m in meses_indices:
                 barras_labels.append(self.MESES_ES[m])
-                barras_valores.append(
-                    sum(
-                        1
-                        for _, f in ordenes_filtradas
+                suma_mes = sum(
+                    (
+                        g
+                        for _, f, g in finalizadas_con_ganancia
                         if f and f.month == m and (periodo != "anio" or f.year == hoy.year)
-                    )
+                    ),
+                    Decimal("0.00"),
                 )
+                barras_valores.append(float(suma_mes))
+                total_ganancias += suma_mes
 
         context.update({
             "periodo_actual": periodo,
             "periodo_label": periodo_label,
             "titulo_barras": titulo_barras,
+            "total_ganancias_periodo": _formatear_clp(total_ganancias),
             "mostrando_historial": mostrando_historial,
             "total_historico": total_historico,
             "total_obras": total_obras,

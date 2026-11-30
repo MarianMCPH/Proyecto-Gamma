@@ -4,6 +4,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const plantillaFila = document.getElementById('plantillaFilaKit');
     const totalEl = document.getElementById('totalPresupuestoKit');
 
+    const mainEl = document.querySelector('main[data-rol-usuario]');
+    const rolActual = (mainEl ? mainEl.getAttribute('data-rol-usuario') : '').toLowerCase();
+    const soloLectura = rolActual.includes('auditor') && !rolActual.includes('general');
+
     function aNumeroDecimal(valor) {
         if (valor === null || valor === undefined) return 0;
         let texto = String(valor).trim().replace(/\s+/g, '');
@@ -125,7 +129,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Mientras escribes: solo quita caracteres inválidos sin pisar lo que vas tecleando
     document.addEventListener('input', function (e) {
         if (e.target.classList && e.target.classList.contains('input-clp')) {
             const limpio = String(e.target.value || '').replace(/[^\d.,-]/g, '');
@@ -135,7 +138,6 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // Al salir del input: aplica formato CLP ($1.000.000)
     document.addEventListener('blur', function (e) {
         if (e.target.classList && e.target.classList.contains('input-clp')) {
             const raw = String(e.target.value || '').trim();
@@ -152,6 +154,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
         formNuevoMaterial.addEventListener('submit', function (e) {
             e.preventDefault();
+            if (soloLectura) return;
+
             const msgEl = document.getElementById('mensajeNuevoMaterial');
             if (msgEl) {
                 msgEl.className = 'small mb-3 text-muted';
@@ -247,6 +251,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.querySelectorAll('.btn-editar-material').forEach(btn => {
         btn.addEventListener('click', function () {
+            if (soloLectura) return;
             filaMaterialEnEdicion = this.closest('tr');
             const unidadInicialTexto = (this.getAttribute('data-unidad') || 'un').trim();
             const precioInicial = aMontoClp(this.getAttribute('data-precio') || 0);
@@ -270,6 +275,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (formEditarMat) {
         formEditarMat.addEventListener('submit', function (e) {
             e.preventDefault();
+            if (soloLectura) return;
+
             const formData = new FormData(formEditarMat);
             normalizarFormData(formData);
 
@@ -334,6 +341,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.querySelectorAll('.btn-eliminar-material').forEach(btn => {
         btn.addEventListener('click', function () {
+            if (soloLectura) return;
             const materialId = this.getAttribute('data-material-id');
             const nombreMat = this.getAttribute('data-material-nombre') || 'este material';
             if (!confirm(`¿Deseas eliminar "${nombreMat}" del inventario?`)) return;
@@ -376,6 +384,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (btnAgregarFila && plantillaFila && cuerpoItems) {
         btnAgregarFila.addEventListener('click', function () {
+            if (soloLectura) return;
             const clon = plantillaFila.content.cloneNode(true);
             cuerpoItems.appendChild(clon);
             recalcularTotales();
@@ -384,6 +393,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (cuerpoItems) {
         cuerpoItems.addEventListener('change', function (e) {
+            if (soloLectura) return;
             if (e.target.classList.contains('select-material-kit')) {
                 const opcion = e.target.selectedOptions[0];
                 const precioDefecto = opcion ? opcion.getAttribute('data-precio') : null;
@@ -397,6 +407,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
 
         cuerpoItems.addEventListener('input', function (e) {
+            if (soloLectura) return;
             if (
                 e.target.classList.contains('input-cantidad-kit') ||
                 e.target.classList.contains('input-precio-kit')
@@ -406,6 +417,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
 
         cuerpoItems.addEventListener('click', function (e) {
+            if (soloLectura) return;
             const btnQuitar = e.target.closest('.btn-quitar-fila');
             if (!btnQuitar) return;
 
@@ -432,7 +444,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const modalExitoEl = document.getElementById('modalExitoGuardarKit');
 
     function enviarFormularioCrearKit() {
-        if (!formCrearKit) return;
+        if (!formCrearKit || soloLectura) return;
         const formData = new FormData(formCrearKit);
         normalizarFormData(formData);
 
@@ -489,6 +501,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (btnAbrirModalConfirmarKit && formCrearKit) {
         btnAbrirModalConfirmarKit.addEventListener('click', function () {
+            if (soloLectura) return;
             if (!formCrearKit.reportValidity()) return;
 
             const nombreVal = (document.getElementById('nombreKitInput')?.value || '').trim();
@@ -519,6 +532,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (formEditarKit) {
         formEditarKit.addEventListener('submit', function (e) {
             e.preventDefault();
+            if (soloLectura) return;
+
             const formData = new FormData(formEditarKit);
             normalizarFormData(formData);
 
@@ -549,6 +564,7 @@ document.addEventListener('DOMContentLoaded', function () {
     document.querySelectorAll('.form-eliminar-kit').forEach(form => {
         form.addEventListener('submit', function (e) {
             e.preventDefault();
+            if (soloLectura) return;
             if (!confirm('¿Deseas eliminar este kit?')) return;
 
             const fila = this.closest('tr');
@@ -590,4 +606,38 @@ document.addEventListener('DOMContentLoaded', function () {
 
     inicializarMontosInventario();
     recalcularTotales();
+
+    if (soloLectura) {
+        const selectoresBloqueo = [
+            '.input-precio-inventario',
+            '.btn-editar-material',
+            '.btn-eliminar-material',
+            '#btnAbrirModalConfirmarKit',
+            '#btnConfirmarGuardarKit',
+            '#formEditarMaterial button[type="submit"]',
+            '#formCrearKit button[type="submit"]',
+            '#formEditarKit button[type="submit"]',
+            '.form-eliminar-kit button[type="submit"]'
+        ];
+
+        selectoresBloqueo.forEach(selector => {
+            document.querySelectorAll(selector).forEach(el => {
+                if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(el.tagName)) {
+                    el.disabled = true;
+                }
+                el.classList.add('disabled');
+                el.setAttribute('aria-disabled', 'true');
+                el.title = 'Sin permisos para modificar con tu rol actual';
+            });
+        });
+
+        ['#formEditarMaterial', '#formCrearKit', '#formEditarKit', '.form-eliminar-kit'].forEach(selForm => {
+            document.querySelectorAll(selForm).forEach(frm => {
+                frm.addEventListener('submit', function (ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                }, true);
+            });
+        });
+    }
 });

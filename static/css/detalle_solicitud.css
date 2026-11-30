@@ -142,3 +142,78 @@
     border-radius: 8px;
     background: #111827;
 }
+
+/* =================================================
+   MODO OSCURO - DETALLE DE SOLICITUD
+   ================================================= */
+
+html.modo-oscuro .fyag-card {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .fyag-section-title {
+    color: #93c5fd !important;
+}
+
+html.modo-oscuro .fyag-card .text-dark,
+html.modo-oscuro .fyag-card strong,
+html.modo-oscuro .fyag-card label,
+html.modo-oscuro .fyag-card .fw-semibold {
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .fyag-card .text-muted,
+html.modo-oscuro .fyag-card .text-secondary {
+    color: #94a3b8 !important;
+}
+
+html.modo-oscuro .fyag-table thead th {
+    background-color: #252d3f !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .fyag-table tbody td {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .evidencia-box {
+    background-color: #161b26 !important;
+    border-color: #334155 !important;
+    color: #cbd5e1 !important;
+}
+
+html.modo-oscuro .evidencia-placeholder {
+    color: #94a3b8 !important;
+}
+
+/* Modales dinámicos creados por detalle_solicitud.js */
+html.modo-oscuro .fyag-modal-box,
+html.modo-oscuro .fyag-lightbox-box {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border: 1px solid #334155 !important;
+}
+
+html.modo-oscuro .fyag-modal-box h5,
+html.modo-oscuro .fyag-modal-box .text-dark,
+html.modo-oscuro .fyag-lightbox-box h6,
+html.modo-oscuro .fyag-lightbox-box .text-dark {
+    color: #f8fafc !important;
+}
+
+html.modo-oscuro .fyag-modal-box p,
+html.modo-oscuro .fyag-modal-box .text-muted {
+    color: #cbd5e1 !important;
+}
+
+html.modo-oscuro .fyag-modal-box .btn-outline-secondary,
+html.modo-oscuro .fyag-lightbox-box .btn-outline-secondary {
+    background-color: #161b26 !important;
+    border-color: #475569 !important;
+    color: #e2e8f0 !important;
+}

@@ -93,3 +93,83 @@
         max-width: 100%;
     }
 }
+
+/* =================================================
+   MODO OSCURO - REPORTES
+   ================================================= */
+
+html.modo-oscuro .caja-fecha-reporte,
+html.modo-oscuro .item-check-reporte,
+html.modo-oscuro .item-historial-reporte,
+html.modo-oscuro .list-group-item {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .item-historial-reporte h6,
+html.modo-oscuro .item-historial-reporte .fw-bold,
+html.modo-oscuro .item-historial-reporte .fw-semibold,
+html.modo-oscuro .item-historial-reporte .text-dark,
+html.modo-oscuro .list-group-item .text-dark {
+    color: #f8fafc !important;
+}
+
+html.modo-oscuro .item-historial-reporte .text-muted,
+html.modo-oscuro .list-group-item .text-muted {
+    color: #94a3b8 !important;
+}
+
+html.modo-oscuro .caja-formato-reporte,
+html.modo-oscuro .visor-reporte-header {
+    background-color: #252d3f !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .visor-reporte-contenedor,
+html.modo-oscuro .visor-reporte-body {
+    background-color: #161b26 !important;
+    color: #e2e8f0 !important;
+}
+
+html.modo-oscuro .caja-fecha-reporte,
+html.modo-oscuro .item-check-reporte,
+html.modo-oscuro .item-historial-reporte,
+html.modo-oscuro .list-group-item,
+html.modo-oscuro .list-group-item-action {
+    background-color: #1e2433 !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .item-historial-reporte:hover,
+html.modo-oscuro .list-group-item-action:hover {
+    background-color: #252d3f !important;
+    color: #ffffff !important;
+}
+
+html.modo-oscuro .item-historial-reporte .fw-semibold,
+html.modo-oscuro .item-historial-reporte .fw-bold,
+html.modo-oscuro .item-historial-reporte .text-dark,
+html.modo-oscuro .list-group-item .text-dark {
+    color: #f8fafc !important;
+}
+
+html.modo-oscuro .item-historial-reporte .text-muted,
+html.modo-oscuro .list-group-item .text-muted {
+    color: #94a3b8 !important;
+}
+
+html.modo-oscuro .caja-formato-reporte,
+html.modo-oscuro .visor-reporte-header {
+    background-color: #252d3f !important;
+    color: #e2e8f0 !important;
+    border-color: #334155 !important;
+}
+
+html.modo-oscuro .visor-reporte-contenedor,
+html.modo-oscuro .visor-reporte-body {
+    background-color: #161b26 !important;
+    color: #e2e8f0 !important;
+}

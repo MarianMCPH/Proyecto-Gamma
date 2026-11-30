@@ -1,15 +1,18 @@
 /* =================================================
-   Validación y Registro de Nuevo Usuario
+   Validación, Registro y Edición de Usuario
    ================================================= */
 
 document.addEventListener("DOMContentLoaded", function () {
-    const form = document.getElementById("formNuevoUsuario");
+    const form = document.getElementById("formNuevoUsuario") || document.getElementById("formEditarUsuario");
     if (!form) return;
+
+    const esEdicion = form.dataset.modo === "edicion" || form.id === "formEditarUsuario";
 
     const inputFoto = document.getElementById("foto_perfil");
     const previewImg = document.getElementById("previewFotoImg");
     const previewIcon = document.getElementById("previewFotoIcon");
     const btnQuitarFoto = document.getElementById("btnQuitarFoto");
+    const inputEliminarFoto = document.getElementById("eliminarFotoActual");
 
     const inputNombres = document.getElementById("nombres");
     const inputRut = document.getElementById("rut");
@@ -29,9 +32,9 @@ document.addEventListener("DOMContentLoaded", function () {
     const REGEX_TELEFONO = /^(?:\+?56\s*)?9\s*\d{4}\s*\d{4}$/;
     const REGEX_PASSWORD_SEGURA = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d]{8,}$/;
 
-    // --- 1. Vista previa y botón Quitar foto ---
     function limpiarFotoPerfil() {
         if (inputFoto) inputFoto.value = "";
+        if (inputEliminarFoto) inputEliminarFoto.value = "1";
         if (previewImg) {
             previewImg.src = "";
             previewImg.style.display = "none";
@@ -47,6 +50,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 limpiarFotoPerfil();
                 return;
             }
+            if (inputEliminarFoto) inputEliminarFoto.value = "0";
             const lector = new FileReader();
             lector.onload = function (e) {
                 if (previewImg) {
@@ -64,7 +68,6 @@ document.addEventListener("DOMContentLoaded", function () {
         btnQuitarFoto.addEventListener("click", limpiarFotoPerfil);
     }
 
-    // --- 2. Autogeneración de Correo Corporativo ---
     function generarCorreoCorporativo(nombreCompleto) {
         const limpio = nombreCompleto
             .trim()
@@ -82,8 +85,6 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-
-// --- 3. Validación de RUT sin puntos y con guión verificador (23456789-0) ---
     function validarRutChileno(rutValor) {
         const valor = rutValor.trim();
         return REGEX_RUT.test(valor);
@@ -91,13 +92,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function actualizarEstadoRut() {
         if (!inputRut) return true;
-        // Eliminar puntos automáticamente si el usuario los teclea
         inputRut.value = inputRut.value.replace(/\./g, "").toUpperCase();
         const valor = inputRut.value.trim();
 
         if (!valor) {
-            inputRut.classList.remove("is-invalid");
-            if (errorRut) errorRut.style.display = "none";
+            inputRut.classList.add("is-invalid");
+            if (errorRut) errorRut.style.display = "block";
             return false;
         }
 
@@ -112,7 +112,6 @@ document.addEventListener("DOMContentLoaded", function () {
         inputRut.addEventListener("blur", actualizarEstadoRut);
     }
 
-    // --- 4. Validación de Teléfono Opcional (9 7433 8345 o +56 9 7433 8345) ---
     function actualizarEstadoTelefono() {
         if (!inputTelefono) return true;
         const valor = inputTelefono.value.trim();
@@ -120,7 +119,7 @@ document.addEventListener("DOMContentLoaded", function () {
         if (!valor) {
             inputTelefono.classList.remove("is-invalid");
             if (errorTelefono) errorTelefono.style.display = "none";
-            return true; // Es opcional
+            return true;
         }
 
         const esValido = REGEX_TELEFONO.test(valor);
@@ -134,14 +133,20 @@ document.addEventListener("DOMContentLoaded", function () {
         inputTelefono.addEventListener("blur", actualizarEstadoTelefono);
     }
 
-    // --- 5. Validación de Contraseña Segura ---
     function actualizarEstadoPassword() {
         if (!inputPassword) return true;
         const pass = inputPassword.value;
+        const confirm = inputConfirmPassword ? inputConfirmPassword.value : "";
 
-        if (!pass) {
+        if (!pass && !confirm) {
             inputPassword.classList.remove("is-invalid");
             if (errorPasswordLongitud) errorPasswordLongitud.style.display = "none";
+            return esEdicion;
+        }
+
+        if (!pass) {
+            inputPassword.classList.add("is-invalid");
+            if (errorPasswordLongitud) errorPasswordLongitud.style.display = "block";
             return false;
         }
 
@@ -153,15 +158,16 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function actualizarConfirmacionPassword() {
         if (!inputConfirmPassword || !inputPassword) return true;
+        const pass = inputPassword.value;
         const confirm = inputConfirmPassword.value;
 
-        if (!confirm) {
+        if (!pass && !confirm) {
             inputConfirmPassword.classList.remove("is-invalid");
             if (errorConfirmPassword) errorConfirmPassword.style.display = "none";
-            return false;
+            return esEdicion;
         }
 
-        const coinciden = inputPassword.value === confirm;
+        const coinciden = pass === confirm && confirm.length > 0;
         inputConfirmPassword.classList.toggle("is-invalid", !coinciden);
         if (errorConfirmPassword) errorConfirmPassword.style.display = coinciden ? "none" : "block";
         return coinciden;
@@ -170,7 +176,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (inputPassword) {
         inputPassword.addEventListener("input", function () {
             actualizarEstadoPassword();
-            if (inputConfirmPassword && inputConfirmPassword.value) {
+            if (inputConfirmPassword && (inputConfirmPassword.value || inputPassword.value)) {
                 actualizarConfirmacionPassword();
             }
         });
@@ -180,7 +186,6 @@ document.addEventListener("DOMContentLoaded", function () {
         inputConfirmPassword.addEventListener("input", actualizarConfirmacionPassword);
     }
 
-    // --- 6. Modal de feedback ---
     function mostrarModalMensaje({ icono, titulo, mensaje, urlRedireccion }) {
         const previo = document.getElementById("modal-usuario-feedback");
         if (previo) previo.remove();
@@ -214,11 +219,13 @@ document.addEventListener("DOMContentLoaded", function () {
         };
     }
 
-    // --- 7. Envío del formulario ---
     form.addEventListener("submit", async function (e) {
         e.preventDefault();
 
         const nombresValido = inputNombres && inputNombres.value.trim().length > 0;
+        if (inputNombres) {
+            inputNombres.classList.toggle("is-invalid", !nombresValido);
+        }
         const rutValido = actualizarEstadoRut();
         const telValido = actualizarEstadoTelefono();
         const rolValido = selectRol && selectRol.value.trim().length > 0;
@@ -250,7 +257,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (btnSubmit) btnSubmit.disabled = false;
                 mostrarModalMensaje({
                     icono: "⚠️",
-                    titulo: "No se pudo registrar",
+                    titulo: esEdicion ? "No se pudo actualizar" : "No se pudo registrar",
                     mensaje: data.error || "Ocurrió un error al validar los datos.",
                     urlRedireccion: null,
                 });
@@ -259,8 +266,10 @@ document.addEventListener("DOMContentLoaded", function () {
 
             mostrarModalMensaje({
                 icono: "✔️",
-                titulo: "¡Usuario Registrado!",
-                mensaje: `El usuario ha sido creado con el correo ${inputCorreo.value}.`,
+                titulo: esEdicion ? "¡Usuario Actualizado!" : "¡Usuario Registrado!",
+                mensaje: esEdicion
+                    ? `Los datos del usuario (${inputCorreo ? inputCorreo.value : ""}) se actualizaron correctamente.`
+                    : `El usuario ha sido creado con el correo ${inputCorreo ? inputCorreo.value : ""}.`,
                 urlRedireccion: form.dataset.urlVolver,
             });
         } catch (err) {
