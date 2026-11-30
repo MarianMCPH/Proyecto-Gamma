@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
+from django.contrib import messages
 from django.shortcuts import redirect
 from django.utils import timezone
 from django.views import View
@@ -495,7 +496,89 @@ class Insumos(OrdenPWAMixin, TemplateView):
         context["kits_disponibles"] = KitHerramientas is not None
         context["kits"] = list(kits_de_orden(orden))
         context["materiales"] = materiales_del_kit(orden)
+        if orden is not None:
+            context["consumos_previos"] = (
+                MovimientoInventario.objects.select_related("material")
+                .filter(orden=orden, tipo_mov="consumo")
+                .exclude(motivo__startswith=PREFIJO_SOLICITUD)
+                .exclude(estado_validacion__iexact="rechazada")
+                .order_by("-fecha")
+            )
+        else:
+            context["consumos_previos"] = []
         return context
+
+    def post(self, request, *args, **kwargs):
+        orden_id = kwargs.get("orden_id") or request.POST.get("orden_id")
+        orden = obtener_orden_actual(request, orden_id=orden_id)
+        if orden is None:
+            messages.error(request, "No se encontr\u00f3 una orden de trabajo activa.")
+            return redirect("pwa:detalle")
+
+        if orden.estado in ESTADOS_BLOQUEADOS:
+            messages.error(request, "La orden ya est\u00e1 cerrada y no permite registrar m\u00e1s consumos.")
+            return redirect("pwa:insumos_orden", orden_id=orden.pk)
+
+        articulos = request.POST.getlist("articulo[]")
+        cantidades = request.POST.getlist("cantidad[]")
+
+        items = []
+        for art_raw, cant_raw in zip(articulos, cantidades):
+            art_raw = (art_raw or "").strip()
+            cant_raw = (cant_raw or "").strip()
+            if not art_raw and not cant_raw:
+                continue
+            if not art_raw or not cant_raw:
+                messages.error(request, "Debes seleccionar tanto el material como la cantidad usada.")
+                return redirect("pwa:insumos_orden", orden_id=orden.pk)
+            try:
+                mat_id = int(art_raw)
+                cant = Decimal(cant_raw)
+            except (ValueError, InvalidOperation):
+                messages.error(request, "Los datos de material o cantidad no son v\u00e1lidos.")
+                return redirect("pwa:insumos_orden", orden_id=orden.pk)
+            if cant <= 0:
+                messages.error(request, "La cantidad consumida debe ser mayor a 0.")
+                return redirect("pwa:insumos_orden", orden_id=orden.pk)
+            items.append((mat_id, cant))
+
+        if not items:
+            return redirect("pwa:evidencias_orden", orden_id=orden.pk)
+
+        permitidos_qs = materiales_del_kit(orden)
+        usuario_mov = request.user if request.user.is_authenticated else orden.tecnico
+        if usuario_mov is None:
+            messages.error(request, "La orden no tiene un t\u00e9cnico asignado para registrar el consumo.")
+            return redirect("pwa:insumos_orden", orden_id=orden.pk)
+
+        try:
+            with transaction.atomic():
+                for mat_id, cant in items:
+                    if permitidos_qs is not None and not permitidos_qs.filter(pk=mat_id).exists():
+                        raise ValueError("El material seleccionado no pertenece al kit autorizado para esta orden.")
+                    mat = Material.objects.select_for_update().get(pk=mat_id)
+                    stock_disp = mat.stock_actual or Decimal("0")
+                    if stock_disp < cant:
+                        raise ValueError(f"Stock insuficiente para {mat.nombre} (disponible: {stock_disp}).")
+                    mat.stock_actual = stock_disp - cant
+                    mat.save(update_fields=["stock_actual"])
+                    MovimientoInventario.objects.create(
+                        material=mat,
+                        orden=orden,
+                        usuario=usuario_mov,
+                        tipo_mov="consumo",
+                        cantidad=cant,
+                        motivo=f"Consumo en terreno OT #{orden.pk}",
+                        estado_validacion="aprobada",
+                    )
+        except Material.DoesNotExist:
+            messages.error(request, "Uno de los materiales seleccionados no existe en el inventario.")
+            return redirect("pwa:insumos_orden", orden_id=orden.pk)
+        except ValueError as exc:
+            messages.error(request, str(exc))
+            return redirect("pwa:insumos_orden", orden_id=orden.pk)
+
+        return redirect("pwa:evidencias_orden", orden_id=orden.pk)
 
 
 class Solicitudes(OrdenPWAMixin, TemplateView):
