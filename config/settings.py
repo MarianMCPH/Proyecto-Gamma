@@ -31,9 +31,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = 'django-insecure-)5wz+foo*z36oh0mm1&a@t(o$wmi&5=*^c=74t%n^!b32yozch'
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get('DEBUG', 'True').lower() in ('true', '1', 'yes')
 
 ALLOWED_HOSTS = ['*']
+CSRF_TRUSTED_ORIGINS = ['https://*.cleverapps.io']
 
 
 # Application definition
@@ -56,6 +57,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -91,11 +93,11 @@ WSGI_APPLICATION = 'config.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
-        'NAME': os.environ.get('DB_NAME', 'bdgamma'),
-        'USER': os.environ.get('DB_USER', 'root'),
-        'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-        'HOST': os.environ.get('DB_HOST', '127.0.0.1'),
-        'PORT': os.environ.get('DB_PORT', '3306'),
+        'NAME': os.environ.get('DB_NAME') or os.environ.get('MYSQL_ADDON_DB', 'bdgamma'),
+        'USER': os.environ.get('DB_USER') or os.environ.get('MYSQL_ADDON_USER', 'root'),
+        'PASSWORD': os.environ.get('DB_PASSWORD') or os.environ.get('MYSQL_ADDON_PASSWORD', ''),
+        'HOST': os.environ.get('DB_HOST') or os.environ.get('MYSQL_ADDON_HOST', '127.0.0.1'),
+        'PORT': os.environ.get('DB_PORT') or os.environ.get('MYSQL_ADDON_PORT', '3306'),
         'OPTIONS': {
             'charset': 'utf8mb4',
         },
@@ -110,16 +112,16 @@ STORAGES = {
     "default": {
         "BACKEND": "storages.backends.s3.S3Storage",
         "OPTIONS": {
-            "access_key": os.environ.get("CELLAR_KEY_ID"),
-            "secret_key": os.environ.get("CELLAR_KEY_SECRET"),
-            "bucket_name": os.environ.get("CELLAR_BUCKET_NAME"),
-            "endpoint_url": f"https://{os.environ.get('CELLAR_HOST')}",
+            "access_key": os.environ.get("CELLAR_KEY_ID") or os.environ.get("CELLAR_ADDON_KEY_ID"),
+            "secret_key": os.environ.get("CELLAR_KEY_SECRET") or os.environ.get("CELLAR_ADDON_KEY_SECRET"),
+            "bucket_name": os.environ.get("CELLAR_BUCKET_NAME") or "proyecto-gamma-evidencias",
+            "endpoint_url": f"https://{os.environ.get('CELLAR_HOST') or os.environ.get('CELLAR_ADDON_HOST')}",
             "default_acl": "private",  # Bucket privado por seguridad
             "file_overwrite": False,
         },
     },
     "staticfiles": {
-        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
     },
 }
 
