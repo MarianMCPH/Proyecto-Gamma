@@ -38,6 +38,32 @@
                 <div class="col-md-6"><strong>GPS Faena:</strong> {{ orden_auditoria.gps_faena }}</div>
             </div>
         </div>
+        <!-- Desglose de Presupuesto de la Obra -->
+        <div class="card-custom p-4 mb-4">
+            <h6 class="fw-bold text-uppercase text-secondary mb-3 pb-2 border-bottom small">
+                Presupuesto y Desglose de la Obra
+            </h6>
+            <div class="row g-3 align-items-center small">
+                <div class="col-md-4">
+                    <div class="p-3 rounded bg-light border h-100">
+                        <div class="text-muted mb-1">Total materiales / kit</div>
+                        <div class="fs-6 fw-bold text-dark">{{ orden_auditoria.total_materiales_formateado }}</div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="p-3 rounded bg-light border h-100">
+                        <div class="text-muted mb-1">Respaldo / extra contingencia</div>
+                        <div class="fs-6 fw-bold text-primary">{{ orden_auditoria.monto_respaldo_formateado }}</div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="p-3 rounded border h-100" style="background-color: #f0fdf4; border-color: #bbf7d0 !important;">
+                        <div class="text-success fw-semibold mb-1">Total final de la obra</div>
+                        <div class="fs-5 fw-bold text-success">{{ orden_auditoria.total_final_formateado }}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
 
         <!-- Dos columnas: Checklist técnico y Consumo de materiales limpio -->
         <div class="row g-4 mb-4">

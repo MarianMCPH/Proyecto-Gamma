@@ -27,6 +27,13 @@ from apps.inventario.models import (
 )
 from .models import Cliente, OrdenTrabajo, ReporteGenerado
 
+RESPALDO_OBRA_CLP = Decimal("500000")
+
+
+def _formatear_clp(valor) -> str:
+    monto = int(round(float(valor or 0)))
+    return f"${monto:,}".replace(",", ".")
+
 Usuario = get_user_model()
 CLAVE_SESION_AUDITORIA = "ordenes_ocultas_auditoria"
 CLAVE_SESION_GESTION_OCULTAS = "ordenes_ocultas_gestion"
@@ -675,14 +682,37 @@ class AuditarObraEspecifica(TemplateView):
             .exclude(estado_validacion__iexact="rechazada")
             .order_by("id")
         )
+
+        respaldo_extra = Decimal("500000")
+        total_materiales = Decimal("0.00")
         materiales_consumidos = []
+
         for mov in movimientos:
+            cant_dec = Decimal(str(mov.cantidad or 0))
+            precio_dec = Decimal(str(getattr(mov.material, "precio_unitario", 0) or 0))
+            subtotal_dec = cant_dec * precio_dec
+            total_materiales += subtotal_dec
+
             cant = f"{mov.cantidad:g}" if mov.cantidad is not None else "0"
             unidad = mov.material.unidad_medida if mov.material else "un"
             materiales_consumidos.append({
                 "nombre": mov.material.nombre if mov.material else "Material",
                 "cantidad": f"{cant} {unidad}",
+                "subtotal_formateado": _formatear_clp(subtotal_dec),
             })
+
+        if not materiales_consumidos and orden.tipo_servicio:
+            kit_asociado = (
+                KitHerramientas.objects.filter(
+                    activo=True, tipo_servicio__iexact=orden.tipo_servicio.strip()
+                )
+                .prefetch_related("detalles__material")
+                .first()
+            )
+            if kit_asociado:
+                total_materiales = Decimal(str(kit_asociado.total_presupuesto or 0))
+
+        total_final = total_materiales + respaldo_extra
 
         evidencia_1 = self._obtener_campo_archivo(
             orden, ("foto_antes", "imagen_antes", "evidencia_1", "foto_1", "imagen_1")
@@ -717,6 +747,9 @@ class AuditarObraEspecifica(TemplateView):
             "gps_faena": gps_faena,
             "checklist_items": checklist_items,
             "materiales_consumidos": materiales_consumidos,
+            "total_materiales_formateado": _formatear_clp(total_materiales),
+            "monto_respaldo_formateado": _formatear_clp(respaldo_extra),
+            "total_final_formateado": _formatear_clp(total_final),
             "evidencia_1": evidencia_1,
             "evidencia_2": evidencia_2,
             "firmante_nombre": firmante_nombre,
@@ -754,7 +787,7 @@ class AuditarObraEspecifica(TemplateView):
 
 
 class ProgresoResultadosObrasView(TemplateView):
-    """Vista ejecutiva de progreso, distribución por estado y evolución temporal de obras."""
+    """Vista ejecutiva de progreso, distribución por estado y ganancias de obras finalizadas."""
 
     template_name = "obras/progreso_resultados.html"
 
@@ -764,8 +797,16 @@ class ProgresoResultadosObrasView(TemplateView):
     ]
     DIAS_SEMANA_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 
-    def _clasificar_estado(self, estado_raw: str):
-        estado = (estado_raw or "").strip().lower()
+    def _clasificar_estado(self, orden):
+        if getattr(orden, "fecha_inicio_faena", None) is not None and (orden.estado or "").strip().lower() not in {
+            "aprobada", "aprobadas", "finalizada", "finalizadas",
+            "facturada", "completada", "validada",
+            "cancelada", "canceladas", "anulada", "anuladas",
+            "rechazada", "baja",
+        }:
+            return "en_ejecucion", "En ejecución", "badge-estado-ejecucion", "bi-play-circle-fill"
+
+        estado = (orden.estado or "").strip().lower()
         if estado in {
             "aprobada", "aprobadas", "finalizada", "finalizadas",
             "facturada", "completada", "validada",
@@ -790,6 +831,25 @@ class ProgresoResultadosObrasView(TemplateView):
                 return val.date() if hasattr(val, "date") else val
         return None
 
+    def _calcular_ganancia_obra(self, orden, kits_por_servicio: dict) -> Decimal:
+        total_materiales = Decimal("0.00")
+        movimientos_validos = [
+            m for m in getattr(orden, "movimientos_prefetched", [])
+            if (m.estado_validacion or "").strip().lower() != "rechazada"
+        ]
+
+        if movimientos_validos:
+            for mov in movimientos_validos:
+                cant = Decimal(str(mov.cantidad or 0))
+                precio = Decimal(str(getattr(mov.material, "precio_unitario", 0) or 0))
+                total_materiales += cant * precio
+        else:
+            kit = kits_por_servicio.get((orden.tipo_servicio or "").strip().lower())
+            if kit:
+                total_materiales = Decimal(str(kit.total_presupuesto or 0))
+
+        return total_materiales + RESPALDO_OBRA_CLP
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         mostrando_historial = self.request.GET.get("historial") == "1"
@@ -805,26 +865,37 @@ class ProgresoResultadosObrasView(TemplateView):
         if periodo == "semana":
             fecha_inicio = hoy - timedelta(days=6)
             periodo_label = "Última semana"
-            titulo_barras = "Obras por día (últimos 7 días)"
+            titulo_barras = "Ganancias por día (obras finalizadas)"
         elif periodo == "mes":
             fecha_inicio = hoy - timedelta(days=29)
             periodo_label = "Último mes"
-            titulo_barras = "Obras por semana (último mes)"
+            titulo_barras = "Ganancias por semana (obras finalizadas)"
         elif periodo == "anio":
             fecha_inicio = hoy.replace(month=1, day=1)
             periodo_label = f"Año {hoy.year}"
-            titulo_barras = "Obras por mes"
+            titulo_barras = "Ganancias por mes (obras finalizadas)"
         else:
             fecha_inicio = None
             periodo_label = "Historial completo"
-            titulo_barras = "Obras por mes (histórico completo)"
+            titulo_barras = "Ganancias por mes (obras finalizadas)"
 
-        qs = OrdenTrabajo.objects.select_related("cliente", "tecnico").order_by("-fecha_programada", "-id")
+        kits_por_servicio = {}
+        for kit in KitHerramientas.objects.filter(activo=True).prefetch_related("detalles"):
+            clave = (kit.tipo_servicio or "").strip().lower()
+            if clave and clave not in kits_por_servicio:
+                kits_por_servicio[clave] = kit
+
+        qs = (
+            OrdenTrabajo.objects.select_related("cliente", "tecnico")
+            .prefetch_related("movimientos_inventario__material")
+            .order_by("-fecha_programada", "-id")
+        )
         todas_ordenes = list(qs)
         total_historico = len(todas_ordenes)
 
         ordenes_filtradas = []
         for orden in todas_ordenes:
+            orden.movimientos_prefetched = list(orden.movimientos_inventario.all())
             fecha_ref = self._obtener_fecha_referencia(orden)
             if fecha_inicio is not None and fecha_ref is not None and fecha_ref < fecha_inicio:
                 continue
@@ -839,9 +910,15 @@ class ProgresoResultadosObrasView(TemplateView):
         }
 
         lista_obras = []
+        finalizadas_con_ganancia = []
+
         for orden, fecha_ref in ordenes_filtradas:
-            cat, label, badge_clase, icono = self._clasificar_estado(orden.estado)
+            cat, label, badge_clase, icono = self._clasificar_estado(orden)
             conteos[cat] += 1
+
+            ganancia = self._calcular_ganancia_obra(orden, kits_por_servicio)
+            if cat == "finalizadas":
+                finalizadas_con_ganancia.append((orden, fecha_ref, ganancia))
 
             cliente_nombre = orden.cliente.razon_social if orden.cliente else "Sin cliente"
             tecnico_nombre = "Sin asignar"
@@ -876,38 +953,51 @@ class ProgresoResultadosObrasView(TemplateView):
 
         barras_labels = []
         barras_valores = []
+        total_ganancias = Decimal("0.00")
 
         if periodo == "semana":
             for i in range(6, -1, -1):
                 dia = hoy - timedelta(days=i)
                 barras_labels.append(f"{self.DIAS_SEMANA_ES[dia.weekday()]} {dia.day}")
-                barras_valores.append(sum(1 for _, f in ordenes_filtradas if f == dia))
+                suma_dia = sum(
+                    (g for _, f, g in finalizadas_con_ganancia if f == dia),
+                    Decimal("0.00"),
+                )
+                barras_valores.append(float(suma_dia))
+                total_ganancias += suma_dia
         elif periodo == "mes":
             for bloque in range(4):
                 inicio_b = hoy - timedelta(days=27 - bloque * 7)
                 fin_b = inicio_b + timedelta(days=6)
                 barras_labels.append(f"Sem {bloque + 1}")
-                barras_valores.append(
-                    sum(1 for _, f in ordenes_filtradas if f and inicio_b <= f <= fin_b)
+                suma_sem = sum(
+                    (g for _, f, g in finalizadas_con_ganancia if f and inicio_b <= f <= fin_b),
+                    Decimal("0.00"),
                 )
+                barras_valores.append(float(suma_sem))
+                total_ganancias += suma_sem
         else:
             meses_indices = list(range(1, hoy.month + 1)) if periodo == "anio" else list(range(1, 13))
             if not meses_indices:
                 meses_indices = [hoy.month]
             for m in meses_indices:
                 barras_labels.append(self.MESES_ES[m])
-                barras_valores.append(
-                    sum(
-                        1
-                        for _, f in ordenes_filtradas
+                suma_mes = sum(
+                    (
+                        g
+                        for _, f, g in finalizadas_con_ganancia
                         if f and f.month == m and (periodo != "anio" or f.year == hoy.year)
-                    )
+                    ),
+                    Decimal("0.00"),
                 )
+                barras_valores.append(float(suma_mes))
+                total_ganancias += suma_mes
 
         context.update({
             "periodo_actual": periodo,
             "periodo_label": periodo_label,
             "titulo_barras": titulo_barras,
+            "total_ganancias_periodo": _formatear_clp(total_ganancias),
             "mostrando_historial": mostrando_historial,
             "total_historico": total_historico,
             "total_obras": total_obras,
